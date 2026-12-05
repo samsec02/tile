@@ -162,7 +162,7 @@ From a terminal you can also run `tile-theme nordic-light`, or `tile-theme` on i
 
 The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, Flatpak apps and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
 
-To publish a change, bump `VERSION` at the top of `tile.sh` and push it. Installed machines pick it up on their next `tile-update`. If you push without bumping the version, only fresh installs get the change. A GitHub Actions check runs `bash -n` and ShellCheck on every push, and warns when `tile.sh` changed but `VERSION` didn't.
+Updates are released by bumping `VERSION` at the top of `tile.sh` and pushing the file. Installed machines pick up the change on their next `tile-update`. A change pushed without a version bump only reaches fresh installs. A GitHub Actions check runs `bash -n` and ShellCheck on every push, and warns when `tile.sh` has changed but `VERSION` has not.
 
 ## Notes
 
