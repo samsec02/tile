@@ -257,18 +257,15 @@ A run goes like this:
 
 The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, `APP_TABLE`, `DNS_TABLE` and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
 
-### Releasing an update
+### How releases work
 
-1. Make the changes and bump `VERSION` at the top of `tile.sh`.
-2. Sign the final file:
-   ```bash
-   minisign -Sm tile.sh
-   ```
-3. Publish `tile.sh` and `tile.sh.minisig` together.
+Every release is signed. A release is a `tile.sh` with a higher `VERSION`, plus a matching signature file, `tile.sh.minisig`, made with `minisign -Sm tile.sh`. The secret key that creates the signature never goes into the repository. Both files are published together.
 
-Installed machines pick up the release on their next `tile-update`. A change pushed without a version bump only reaches fresh installs, and a `tile.sh` without a matching signature is refused. A GitHub Actions check runs `bash -n` and ShellCheck on every push. It fails if the signature doesn't match `tile.sh`, and warns when `tile.sh` has changed but `VERSION` has not.
+Installed machines pick up a release on their next `tile-update`. A change without a version bump only reaches fresh installs, and a `tile.sh` without a matching signature is refused.
 
-The release key's public half is `TILE_PUBKEY` in `tile.sh`. To run your own fork, generate a key pair with `minisign -G`, put your public key there, and keep the secret key out of the repository.
+A GitHub Actions check runs `bash -n` and ShellCheck on every push. It fails when the signature doesn't match `tile.sh`, and warns when `tile.sh` has changed but `VERSION` has not.
+
+The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs its own key pair (`minisign -G`), with its own public key in `TILE_PUBKEY`.
 
 ## Notes
 
