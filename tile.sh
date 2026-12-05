@@ -20,7 +20,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.1"
+VERSION="3.1.1"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -72,6 +72,7 @@ COMMON_FLATPAKS=(
   com.valvesoftware.Steam
   com.bitwarden.desktop
   io.missioncenter.MissionCenter
+  com.github.johnfactotum.Foliate
 )
 GAMING_FLATPAKS=(net.lutris.Lutris com.heroicgameslauncher.hgl)
 FLATHUB="https://dl.flathub.org/repo/flathub.flatpakrepo"
