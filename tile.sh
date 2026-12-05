@@ -30,7 +30,7 @@ UPDATE_URL="https://arch.stromen.se/tile.sh"
 # tile.sh.minisig, made with a secret key that never leaves the maintainer's machine.
 # tile-update only runs a downloaded tile.sh whose signature matches this public key
 # (the second line of minisign.pub). Empty = updates are not verified.
-TILE_PUBKEY=""
+TILE_PUBKEY="RWQkATKMPd30zb09ZGtL2DvQZghB5Y64j17xFv3iUhxpR3MQgVAuy0WM"
 
 # ----------------------------- Common settings -------------------------------
 TIMEZONE="Europe/Stockholm"
