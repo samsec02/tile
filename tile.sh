@@ -15,15 +15,22 @@
 #  Update an installed machine (system + Flatpak + Tile):
 #      tile-update                  (tile-update --help for options)
 #
-#  Publishing a Tile update: bump VERSION below and push tile.sh. Machines
-#  apply Tile changes only when the published VERSION is higher than theirs.
+#  Publishing a Tile update: bump VERSION below, sign tile.sh with minisign
+#  (minisign -Sm tile.sh, or ./release.sh) and publish tile.sh together with
+#  tile.sh.minisig. Machines apply Tile changes only when the published VERSION
+#  is higher and the signature is valid.
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.1.3"
+VERSION="3.2"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
+# Release signing (minisign). Each published tile.sh comes with a signature file,
+# tile.sh.minisig, made with a secret key that never leaves the maintainer's machine.
+# tile-update only runs a downloaded tile.sh whose signature matches this public key
+# (the second line of minisign.pub). Empty = updates are not verified.
+TILE_PUBKEY=""
 
 # ----------------------------- Common settings -------------------------------
 TIMEZONE="Europe/Stockholm"
@@ -37,7 +44,7 @@ COMMON_PKGS=(
   base linux linux-firmware
   btrfs-progs cryptsetup dosfstools
   networkmanager sudo nano vim git base-devel man-db man-pages
-  pacman-contrib zram-generator xdg-user-dirs python
+  pacman-contrib zram-generator xdg-user-dirs python minisign
   # Hyprland desktop
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
   hyprlock hypridle waybar fuzzel mako swaybg
@@ -961,12 +968,13 @@ EOF
 
   cat > "$ROOT/usr/local/bin/tile-update" <<'EOF'
 #!/bin/bash
-# tile-update — fetch the newest stable Tile and run its updater.
+# tile-update — fetch the newest stable Tile, verify its signature, run its updater.
 # The update logic lives in tile.sh itself (tile.sh --update), so the newest
 # published version always does the work. See: tile-update --help
 set -uo pipefail
 URL="https://arch.stromen.se/tile.sh"
 LOCAL="/usr/local/share/tile/tile.sh"
+PUBKEY="/usr/local/share/tile/minisign.pub"
 
 if [[ $EUID -eq 0 ]]; then
   echo "Run tile-update as your normal user — it asks for sudo when needed." >&2
@@ -974,26 +982,55 @@ if [[ $EUID -eq 0 ]]; then
 fi
 
 tmp=$(mktemp -d -t tile-update.XXXXXX) || exit 1
-src="$LOCAL"
-printf '\n  Checking %s ...\n' "$URL"
-if curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp/tile.sh" "$URL" \
-   && head -n 1 "$tmp/tile.sh" | grep -qx '#!/usr/bin/env bash' \
-   && grep -qx 'TILE_SCRIPT="tile"' "$tmp/tile.sh" \
-   && grep -Eqx 'VERSION="[0-9]+(\.[0-9]+)*"' "$tmp/tile.sh" \
-   && bash -n "$tmp/tile.sh"; then
-  src="$tmp/tile.sh"
-else
-  echo "  Couldn't get a valid tile.sh from $URL — using the installed copy (no Tile update this time)."
+fetch() { curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$2" "$1"; }
+fallback() {
+  # Run the installed copy instead: packages still update, Tile does not.
+  local msg="$1"
+  shift
+  printf '\n  %s\n' "$msg"
   if [[ ! -f "$LOCAL" ]]; then
     echo "  No installed copy at $LOCAL either." >&2
     rm -rf "$tmp"
     exit 1
   fi
-  export TILE_OFFLINE=1
+  export TILE_OFFLINE="$msg"
+  export TILE_TMP="$tmp"
+  exec bash "$LOCAL" --update "$@"
+}
+
+printf '\n  Checking %s ...\n' "$URL"
+if ! fetch "$URL" "$tmp/tile.sh"; then
+  fallback "Couldn't download $URL — skipping the Tile update this time." "$@"
+fi
+if ! { head -n 1 "$tmp/tile.sh" | grep -qx '#!/usr/bin/env bash' \
+       && grep -qx 'TILE_SCRIPT="tile"' "$tmp/tile.sh" \
+       && grep -Eqx 'VERSION="[0-9]+(\.[0-9]+)*"' "$tmp/tile.sh" \
+       && bash -n "$tmp/tile.sh"; }; then
+  fallback "The downloaded file isn't a valid tile.sh — skipping the Tile update this time." "$@"
+fi
+
+if [[ -f "$PUBKEY" ]]; then
+  # Signed releases only: tile.sh must carry a valid minisign signature from
+  # the key installed on this machine. Anything else is refused.
+  if ! command -v minisign >/dev/null; then
+    fallback "minisign is missing, so the update can't be verified. Install it: sudo pacman -S minisign" "$@"
+  fi
+  if ! fetch "$URL.minisig" "$tmp/tile.sh.minisig"; then
+    fallback "No signature published for tile.sh — refusing to run it. Tile update blocked." "$@"
+  fi
+  if ! minisign -V -q -p "$PUBKEY" -m "$tmp/tile.sh" -x "$tmp/tile.sh.minisig" 2>/dev/null; then
+    printf '\n  !! SIGNATURE CHECK FAILED for %s\n' "$URL"
+    printf '  !! The published file was not signed with the Tile release key. It was NOT run.\n'
+    fallback "Tile update blocked: bad signature on the published tile.sh." "$@"
+  fi
+  echo "  Signature OK (Tile release key)."
+else
+  echo "  This machine has no Tile signing key yet, so this one update is NOT verified."
+  echo "  It installs the key; every update after this one is checked."
 fi
 
 export TILE_TMP="$tmp"
-exec bash "$src" --update "$@"
+exec bash "$tmp/tile.sh" --update "$@"
 EOF
 
   cat > $ROOT/usr/local/bin/tile-theme <<'EOF'
@@ -1763,6 +1800,9 @@ EOF
 
   # ---- Tile bookkeeping (read by tile-update) ---------------------------------
   echo "$VERSION" > "$ROOT/usr/local/share/tile/version"
+  if [[ -n "$TILE_PUBKEY" ]]; then
+    printf 'untrusted comment: Tile release key\n%s\n' "$TILE_PUBKEY" > "$ROOT/usr/local/share/tile/minisign.pub"
+  fi
   write_lists "$ROOT/var/lib/tile"
   if [[ "$RENDER" == no ]]; then
     install -m 644 "${BASH_SOURCE[0]}" "$ROOT/usr/local/share/tile/tile.sh"
@@ -2149,7 +2189,11 @@ tile_update() {
   note "Installed: ${WH}${from}${C0}   Published: ${WH}v${VERSION}${C0}"
 
   if [[ -n "${TILE_OFFLINE:-}" ]]; then
-    warn "Couldn't download the published tile.sh — skipping the Tile update this time."
+    if [[ "$TILE_OFFLINE" == 1 ]]; then
+      warn "Couldn't download the published tile.sh — skipping the Tile update this time."
+    else
+      warn "$TILE_OFFLINE"
+    fi
     return 0
   fi
   if [[ "$FORCE" == no && "$RECONFIGURE" == no ]] && ! ver_gt "$VERSION" "$installed"; then
