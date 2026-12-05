@@ -22,10 +22,11 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.3"
+VERSION="3.4"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
+README_URL="https://github.com/samsec02/tile#readme"   # linked from the welcome window
 # Release signing (minisign). Each published tile.sh comes with a signature file,
 # tile.sh.minisig, made with a secret key that never leaves the maintainer's machine.
 # tile-update only runs a downloaded tile.sh whose signature matches this public key
@@ -1110,14 +1111,117 @@ EOF
 fuzzel --dmenu --prompt "Shortcuts ❯ " --width 58 --lines 25 < /usr/local/share/tile/keybinds.txt >/dev/null
 EOF
 
-  cat > $ROOT/usr/local/bin/tile-welcome <<'EOF'
+  cat > "$ROOT/usr/local/bin/tile-welcome" <<'EOF'
 #!/bin/bash
-mark="${XDG_CONFIG_HOME:-$HOME/.config}/.tile-welcome-done"
-[[ -f "$mark" ]] && exit 0
-sleep 3
-notify-send -t 15000 "Welcome to Tile" "Tap SUPER for apps  ·  SUPER + Enter for a terminal\nSUPER + T opens the theme menu  ·  SUPER + Shift + T toggles Dark/Light"
-touch "$mark"
+# tile-welcome — the welcome window on the first login.
+# Started by Hyprland at login; opens a small kitty window that runs
+# "tile-welcome --page", which shows the Flathub app install progress.
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+MARK="$CFG/.tile-welcome-done"
+README="@README_URL@"
+LIST="/var/lib/tile/flatpaks"
+DONE_FLAG="/var/lib/flatpak-firstboot.done"
+
+if [[ "${1:-}" != "--page" ]]; then
+  [[ -f "$MARK" ]] && exit 0
+  mkdir -p "$CFG" && touch "$MARK"
+  sleep 2
+  if command -v kitty >/dev/null; then
+    exec kitty --class tile-welcome --title "Welcome to Tile" \
+      -o remember_window_size=no -o initial_window_width=78c -o initial_window_height=25c \
+      tile-welcome --page
+  fi
+  notify-send -t 15000 "Welcome to Tile" "Tap SUPER for apps  ·  SUPER + F1 for all shortcuts"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- the page --
+C0=$'\e[0m'; DIM=$'\e[2m'; WH=$'\e[1;37m'; CY=$'\e[1;36m'
+MG=$'\e[1;35m'; BL=$'\e[1;34m'; GR=$'\e[1;32m'; YL=$'\e[1;33m'
+name=$(getent passwd "$USER" | cut -d: -f5); name="${name%%,*}"; name="${name:-$USER}"
+mapfile -t want < <(grep -v '^[[:space:]]*$' "$LIST" 2>/dev/null)
+total=${#want[@]}
+
+rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
+link() { printf '\e]8;;%s\e\\%s\e]8;;\e\\' "$1" "$1"; }
+line() { printf '   %s\e[K\n' "$1"; }
+
+status() {   # sets: have, state (installing | waiting | done | incomplete), now
+  local installed a sub
+  installed=$(flatpak list --app --system --columns=application 2>/dev/null)
+  have=0
+  for a in "${want[@]}"; do
+    if grep -qxF "$a" <<< "$installed"; then have=$(( have + 1 )); fi
+  done
+  sub=$(systemctl show -p SubState --value flatpak-firstboot 2>/dev/null)
+  now=""
+  if [[ -f "$DONE_FLAG" ]] || (( have >= total )); then state="done"
+  elif [[ "$sub" == "start" ]]; then
+    state="installing"
+    now=$(journalctl -u flatpak-firstboot -n 1 -o cat --no-pager 2>/dev/null | cut -c1-58)
+  elif systemctl is-enabled --quiet flatpak-firstboot 2>/dev/null; then
+    state="waiting"        # queued until the network is up, or retrying
+  else state="incomplete"
+  fi
+}
+
+draw() {
+  local w=30 fill pct t=$(( SECONDS / 60 )):$(printf '%02d' $(( SECONDS % 60 )))
+  fill=$(( total > 0 ? have * w / total : w ))
+  printf '\e[H\n'
+  printf '   %s████████╗██╗██╗     ███████╗%s\e[K\n' "$BL" "$C0"
+  printf '   %s╚══██╔══╝██║██║     ██╔════╝%s\e[K\n' "$BL" "$C0"
+  printf '   %s   ██║   ██║██║     █████╗  %s     %sWelcome to Tile, %s.%s\e[K\n' "$CY" "$C0" "$WH" "$name" "$C0"
+  printf '   %s   ██║   ██║██║     ██╔══╝  %s     %sArch + Hyprland, ready to go.%s\e[K\n' "$CY" "$C0" "$DIM" "$C0"
+  printf '   %s   ██║   ██║███████╗███████╗%s\e[K\n' "$MG" "$C0"
+  printf '   %s   ╚═╝   ╚═╝╚══════╝╚══════╝%s\e[K\n' "$MG" "$C0"
+  line "$DIM$(rep ─ 66)$C0"
+  case "$state" in
+    done)
+      if (( total == 0 )); then line "No apps were selected. Add some anytime with ${WH}tile-apps${C0}."
+      else line "All your apps are installed. ${GR}Enjoy :)${C0}"; fi
+      line "You can close this window: ${WH}SUPER + Q${C0}" ;;
+    installing)
+      line "Your apps are installing from Flathub in the background."
+      line "Keep this window open; it updates by itself." ;;
+    waiting)
+      line "${YL}Waiting for the network${C0}, then the app install continues."
+      line "Keep this window open; it updates by itself." ;;
+    incomplete)
+      line "${YL}Some apps didn't install.${C0} Add them with ${WH}tile-apps${C0}."
+      line "You can close this window: ${WH}SUPER + Q${C0}" ;;
+  esac
+  line ""
+  if [[ "$state" == done ]]; then
+    line "Apps   ${GR}$(rep █ "$w")${C0}  $have / $total   ${GR}Done :)${C0}"
+  else
+    line "Apps   ${GR}$(rep █ "$fill")${DIM}$(rep ░ $(( w - fill )))${C0}  $have / $total   ${DIM}$t${C0}"
+  fi
+  if [[ -n "$now" ]]; then line "${DIM}Now    $now${C0}"; else line ""; fi
+  line "$DIM$(rep ─ 66)$C0"
+  line "${CY}SUPER${C0}          app launcher      ${CY}SUPER + T${C0}    themes"
+  line "${CY}SUPER + Enter${C0}  terminal          ${CY}SUPER + F1${C0}   all shortcuts"
+  line "${CY}tile-update${C0}    update everything ${CY}tile-apps${C0}    add/remove apps"
+  line ""
+  line "Read more  $(link "$README")"
+  printf '\e[J'
+}
+
+printf '\e[?25l\e[2J'
+trap 'printf "\e[?25h"' EXIT
+status; first="$state"
+while true; do
+  draw
+  [[ "$state" == done || "$state" == incomplete ]] && break
+  sleep 2
+  status
+done
+if [[ "$first" != "done" && "$state" == "done" ]]; then
+  notify-send "Tile" "Your apps are installed :)"
+fi
+read -rsn1 _   # stay open until a key is pressed (or SUPER + Q)
 EOF
+  sed -i "s|@README_URL@|$README_URL|" "$ROOT/usr/local/bin/tile-welcome"
 
   cat > "$ROOT/usr/local/bin/tile-update" <<'EOF'
 #!/bin/bash
@@ -1552,7 +1656,7 @@ hl.window_rule({
 
 hl.window_rule({
     name  = "float-settings-tools",
-    match = { class = "^(org.pulseaudio.pavucontrol|pavucontrol|blueman-manager|nm-connection-editor)$" },
+    match = { class = "^(org.pulseaudio.pavucontrol|pavucontrol|blueman-manager|nm-connection-editor|tile-welcome)$" },
     float = true,
 })
 EOF
@@ -2629,6 +2733,7 @@ tile_update() {
 # ----------------------------- 5. Reload -------------------------------------
 reload_desktop() {
   [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
+  exec 9>&-       # done changing things: release the lock (swaybg must not inherit it)
   hyprctl reload >/dev/null 2>&1 || true        # also re-runs "tile-theme init"
   tile-theme init >/dev/null 2>&1 || true
   pkill -SIGUSR2 -x waybar 2>/dev/null || true
@@ -2660,10 +2765,10 @@ update_main() {
   UPD_TMP="${TILE_TMP:-$(mktemp -d -t tile-update.XXXXXX)}"
   REBOOT="no"; TILE_UPDATED=""; USER_BACKUP=""; SUDO_KEEPALIVE=""
   SYS_CHANGED=(); U_NEW=(); U_UPDATE=(); U_KEEP=(); U_SAME=(); U_MINE=(); NEW_APPS=(); DNS_NOTE="no"
-  trap 'cursor_on; [[ -n "$SUDO_KEEPALIVE" ]] && kill "$SUDO_KEEPALIVE" 2>/dev/null; rm -rf "$UPD_TMP"' EXIT
+  trap 'cursor_on; [[ -n "$SUDO_KEEPALIVE" ]] && { pkill -P "$SUDO_KEEPALIVE" 2>/dev/null; kill "$SUDO_KEEPALIVE" 2>/dev/null; }; rm -rf "$UPD_TMP"' EXIT
 
   exec 9>"${XDG_RUNTIME_DIR:-/tmp}/tile-update.lock"
-  flock -n 9 || die "tile-update is already running."
+  flock -n 9 || die "Another tile-update is still running in another terminal."
 
   printf '\n   %sTILE UPDATE%s  %sv%s // %s%s\n' "$CY" "$C0" "$DIM" "$VERSION" "$(uname -n)" "$C0"
   printf '   %s%s%s\n' "$DIM" "$(rep ─ 66)" "$C0"
@@ -2671,7 +2776,8 @@ update_main() {
 
   if [[ "$CHECK" == no ]]; then
     sudo -v || die "sudo is needed for system updates."
-    ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 45; done ) &
+    # fd 9 (the lock) is closed in here, so this loop never holds the lock
+    ( exec 9>&-; while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 45; done ) &
     SUDO_KEEPALIVE=$!
   fi
 
