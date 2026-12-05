@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.2"
+VERSION="3.3"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -69,19 +69,44 @@ COMMON_PKGS=(
 EXTRA_PKGS=(hyprpolkitagent hyprland-guiutils cliphist papirus-icon-theme adwaita-cursors)
 SNAPSHOT_PKGS=(snapper snap-pac)
 
-COMMON_SERVICES=(NetworkManager greetd bluetooth ufw fstrim.timer paccache.timer systemd-timesyncd systemd-boot-update)
-COMMON_FLATPAKS=(
-  com.discordapp.Discord
-  org.signal.Signal
-  com.spotify.Client
-  com.vscodium.codium
-  org.videolan.VLC
-  com.valvesoftware.Steam
-  com.bitwarden.desktop
-  io.missioncenter.MissionCenter
+COMMON_SERVICES=(NetworkManager systemd-resolved greetd bluetooth ufw fstrim.timer paccache.timer systemd-timesyncd systemd-boot-update)
+# ----------------------------- Apps (Flathub) --------------------------------
+# The app catalog. The installer shows it as a checklist, and tile-apps manages
+# it afterwards. Rows are grouped by category, in the order they are shown.
+# Default: on = ticked, off = not ticked, gaming = ticked on machines with a
+# dedicated GPU (NVIDIA or AMD Radeon).
+#   Flathub ID | name | category | default
+APP_TABLE=(
+  "com.discordapp.Discord|Discord|Chat|on"
+  "org.signal.Signal|Signal|Chat|on"
+  "com.spotify.Client|Spotify|Media|on"
+  "org.videolan.VLC|VLC|Media|on"
+  "org.libreoffice.LibreOffice|LibreOffice|Office|on"
+  "org.gnome.Calendar|Calendar|Office|on"
+  "org.zotero.Zotero|Zotero|Office|off"
+  "com.vscodium.codium|VSCodium|Development|on"
+  "com.visualstudio.code|VS Code|Development|off"
+  "com.jeffser.Alpaca|Alpaca|AI|off"
+  "com.bitwarden.desktop|Bitwarden|Security|on"
+  "io.missioncenter.MissionCenter|Mission Center|System|on"
+  "org.remmina.Remmina|Remmina|System|off"
+  "it.mijorus.gearlever|Gear Lever|System|off"
+  "com.valvesoftware.Steam|Steam|Gaming|gaming"
+  "net.lutris.Lutris|Lutris|Gaming|gaming"
+  "com.heroicgameslauncher.hgl|Heroic|Gaming|gaming"
 )
-GAMING_FLATPAKS=(net.lutris.Lutris com.heroicgameslauncher.hgl)
 FLATHUB="https://dl.flathub.org/repo/flathub.flatpakrepo"
+
+# ----------------------------- Secure DNS ------------------------------------
+# DNS over TLS through systemd-resolved. Each server is IP#name, where the name
+# is checked against the server's TLS certificate.
+#   id | name | description | servers
+DNS_TABLE=(
+  "cloudflare|Cloudflare|fast, no filtering|1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 2606:4700:4700::1111#cloudflare-dns.com 2606:4700:4700::1001#cloudflare-dns.com"
+  "adguard|AdGuard DNS|blocks ads and trackers|94.140.14.14#dns.adguard-dns.com 94.140.15.15#dns.adguard-dns.com 2a10:50c0::ad1:ff#dns.adguard-dns.com 2a10:50c0::ad2:ff#dns.adguard-dns.com"
+  "quad9|Quad9|blocks known malware, Swiss non-profit|9.9.9.9#dns.quad9.net 149.112.112.112#dns.quad9.net 2620:fe::fe#dns.quad9.net 2620:fe::9#dns.quad9.net"
+)
+DEFAULT_DNS="quad9"
 WALLPAPER_DIR="/usr/share/backgrounds/tile"
 ROOT="/mnt"        # where do_desktop writes: /mnt when installing, a staging dir when rendering
 RENDER="no"        # yes = tile.sh --render (used by tile-update)
@@ -118,12 +143,13 @@ HW_GPU_BASE="intel"       # intel | amd | generic | none (NVIDIA only)
 HW_NVIDIA="no"            # yes | no
 HW_NVIDIA_MODERN="yes"    # yes = GTX 16xx / RTX 20xx or newer (nvidia-open)
 HW_LAPTOP="no"            # yes | no
-HW_GAMING="no"            # yes = Lutris + Heroic
+HW_GAMING="no"            # yes = gaming apps ticked by default in the app checklist
 HW_POWERD="no"            # yes = nvidia-powerd (Dynamic Boost, RTX 30+ laptops)
 HW_EXTRA_PARAMS=""        # extra kernel parameters for this machine
 BOOT_TIMEOUT=3
 MACHINE=""; MACHINE_LABEL=""; DEFAULT_HOSTNAME="arch-pc"
-MACHINE_PKGS=(); MACHINE_SERVICES=(); MACHINE_FLATPAKS=()
+MACHINE_PKGS=(); MACHINE_SERVICES=()
+APPS=""; DNS_PROVIDER="off"
 IS_LAPTOP="no"; NVIDIA="no"; HYBRID="no"; NOUVEAU="no"
 KERNEL_PARAMS="quiet"; MKINIT_HOOKS=""
 
@@ -135,7 +161,7 @@ add_pkg() {
 }
 
 compose_profile() {
-  MACHINE_PKGS=(); MACHINE_SERVICES=(); MACHINE_FLATPAKS=()
+  MACHINE_PKGS=(); MACHINE_SERVICES=()
   NVIDIA="no"; HYBRID="no"; NOUVEAU="no"; IS_LAPTOP="no"
   local params="quiet"
   if [[ -n "$HW_EXTRA_PARAMS" ]]; then params+=" $HW_EXTRA_PARAMS"; fi
@@ -175,8 +201,6 @@ compose_profile() {
     add_pkg sof-firmware power-profiles-daemon
     MACHINE_SERVICES+=(power-profiles-daemon)
   fi
-
-  if [[ "$HW_GAMING" == yes ]]; then MACHINE_FLATPAKS=("${GAMING_FLATPAKS[@]}"); fi
 
   KERNEL_PARAMS="$params"
   # The proprietary NVIDIA driver must not race nouveau in early KMS: drop "kms".
@@ -447,15 +471,6 @@ done_banner() {
   done
 }
 
-app_name() {
-  case "$1" in
-    *Discord) echo Discord ;;   *Signal) echo Signal ;;    *spotify*) echo Spotify ;;
-    *codium)  echo VSCodium ;;  *VLC)    echo VLC ;;       *Steam)    echo Steam ;;
-    *bitwarden*) echo Bitwarden ;; *Lutris) echo Lutris ;; *hgl)      echo Heroic ;;
-    *MissionCenter) echo "Mission-Center" ;;
-    *) echo "${1##*.}" ;;
-  esac
-}
 
 # ----------------------------- Prompt helpers --------------------------------
 # pick <var> <question> <default-index> <option>...   -> var = chosen index (1-based)
@@ -466,7 +481,7 @@ pick() {
   printf '  %s%s%s\n' "$WH" "$question" "$C0"
   for opt in "$@"; do
     if (( i == def )); then
-      printf '    %s[%d]%s %s  %s<- detected%s\n' "$MG" "$i" "$C0" "$opt" "$GR" "$C0"
+      printf '    %s[%d]%s %s  %s<- %s%s\n' "$MG" "$i" "$C0" "$opt" "$GR" "${PICK_HINT:-detected}" "$C0"
     else
       printf '    %s[%d]%s %s\n' "$MG" "$i" "$C0" "$opt"
     fi
@@ -507,6 +522,143 @@ wrap_into() {
   __lines+=("$line")
 }
 
+# ----------------------------- App catalog helpers ---------------------------
+app_field() {   # app_field <flathub id> <field: 2 name, 3 category, 4 default>
+  local row
+  for row in "${APP_TABLE[@]}"; do
+    if [[ "${row%%|*}" == "$1" ]]; then cut -d'|' -f"$2" <<< "$row"; return 0; fi
+  done
+  echo "${1##*.}"
+}
+app_name() { app_field "$1" 2; }
+
+default_apps() {   # prints the ids ticked by default on this machine
+  local row id def
+  for row in "${APP_TABLE[@]}"; do
+    id="${row%%|*}"; def="${row##*|}"
+    if [[ "$def" == on || ( "$def" == gaming && "$HW_GAMING" == yes ) ]]; then echo "$id"; fi
+  done
+}
+
+# pick_apps <preselected ids...>  -> APPS = chosen ids, space separated
+pick_apps() {
+  local -a ids=() names=() cats=() sel=() toks=()
+  local row id name cat _def i n reply tok prev line plain mark item width=68
+  for row in "${APP_TABLE[@]}"; do
+    IFS='|' read -r id name cat _def <<< "$row"
+    ids+=("$id"); names+=("$name"); cats+=("$cat")
+    if in_list "$id" "$@"; then sel+=(1); else sel+=(0); fi
+  done
+  n=${#ids[@]}
+
+  while true; do
+    echo
+    printf '  %s┌─ APPS %s%s\n' "$CY" "$(rep ─ 55)" "$C0"
+    printf '  %s│%s  %sFrom Flathub, sandboxed. Add or remove later with tile-apps.%s\n' "$CY" "$C0" "$DIM" "$C0"
+    prev=""; line=""; plain=""
+    for ((i = 0; i < n; i++)); do
+      if [[ "${cats[i]}" != "$prev" ]]; then
+        if [[ -n "$line" ]]; then printf '  %s│%s%s\n' "$CY" "$C0" "$line"; fi
+        line=$(printf '  %-12s' "${cats[i]}"); plain="$line"; prev="${cats[i]}"
+      fi
+      if (( sel[i] )); then mark="${GR}x${C0}"; else mark=" "; fi
+      item=$(printf '%2d %s' $(( i + 1 )) "${names[i]}")
+      if (( ${#plain} + ${#item} + 6 > width )); then
+        printf '  %s│%s%s\n' "$CY" "$C0" "$line"
+        line=$(printf '  %-12s' ""); plain="$line"
+      fi
+      line+="  [${mark}] ${item}"; plain+="  [x] ${item}"
+    done
+    printf '  %s│%s%s\n' "$CY" "$C0" "$line"
+    printf '  %s└%s%s\n' "$CY" "$(rep ─ 62)" "$C0"
+
+    ask "Numbers to toggle (e.g. 3 7), a = all, n = none, Enter = done: " reply
+    case "${reply,,}" in
+      "")       break ;;
+      a|all)    for ((i = 0; i < n; i++)); do sel[i]=1; done ;;
+      n|none)   for ((i = 0; i < n; i++)); do sel[i]=0; done ;;
+      *)
+        read -ra toks <<< "${reply//,/ }"
+        for tok in "${toks[@]}"; do
+          if [[ "$tok" =~ ^[0-9]+$ ]] && (( tok >= 1 && tok <= n )); then
+            sel[tok - 1]=$(( 1 - sel[tok - 1] ))
+          else
+            warn "Skipped \"$tok\": type numbers from 1 to $n."
+          fi
+        done
+        ;;
+    esac
+  done
+
+  APPS=""
+  for ((i = 0; i < n; i++)); do
+    if (( sel[i] )); then APPS+="${APPS:+ }${ids[i]}"; fi
+  done
+  return 0
+}
+
+# ----------------------------- Secure DNS helpers ----------------------------
+dns_row() {   # dns_row <id> -> the DNS_TABLE row
+  local row
+  for row in "${DNS_TABLE[@]}"; do
+    if [[ "${row%%|*}" == "$1" ]]; then echo "$row"; return 0; fi
+  done
+  return 1
+}
+
+dns_label() {
+  local row
+  if [[ "$1" == off ]]; then echo "Off (network DNS, not encrypted)"; return 0; fi
+  row=$(dns_row "$1") || { echo "$1"; return 0; }
+  echo "$(cut -d'|' -f2 <<< "$row") (DNS over TLS)"
+}
+
+write_dns_conf() {   # write_dns_conf <file> <provider id>
+  local row name servers
+  row=$(dns_row "$2") || return 1
+  name=$(cut -d'|' -f2 <<< "$row")
+  servers=$(cut -d'|' -f4 <<< "$row")
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<EOF
+# Written by Tile. Change it with: tile-dns
+# tile-dns: $2
+# Encrypted DNS over TLS via $name. Domains=~. sends every lookup to these
+# servers, and FallbackDNS is empty, so nothing falls back to plain-text DNS.
+[Resolve]
+DNS=$servers
+DNSOverTLS=yes
+Domains=~.
+FallbackDNS=
+EOF
+}
+
+# pick_dns <preselected id> <hint shown next to it>  -> DNS_PROVIDER
+pick_dns() {
+  local choice def=1 i=1 row id name desc _srv
+  local -a opts=() idlist=()
+  for row in "${DNS_TABLE[@]}"; do
+    IFS='|' read -r id name desc _srv <<< "$row"
+    opts+=("$name — $desc"); idlist+=("$id")
+    if [[ "$id" == "$1" ]]; then def=$i; fi
+    i=$(( i + 1 ))
+  done
+  opts+=("Off — use the network's own DNS (not encrypted)"); idlist+=("off")
+  if [[ "$1" == off ]]; then def=$i; fi
+  PICK_HINT="$2" pick choice "Which DNS service?" "$def" "${opts[@]}"
+  DNS_PROVIDER="${idlist[choice - 1]}"
+}
+
+# set_machine_env <KEY> <value>: update one line of /etc/tile/machine.env.
+# Only on machines that already have a profile (tile-update creates it).
+set_machine_env() {
+  local file="$SYS/etc/tile/machine.env" tmp
+  [[ -f "$file" ]] || return 0
+  tmp=$(mktemp)
+  grep -v "^$1=" "$file" > "$tmp" || true
+  printf '%s=%q\n' "$1" "$2" >> "$tmp"
+  sudo install -m 644 "$tmp" "$file"
+  rm -f "$tmp"
+}
 # ----------------------------- Hardware detection ----------------------------
 DET_CPU="intel"; DET_LAPTOP="no"; DET_NVIDIA="no"; DET_AMDGPU="no"; DET_INTELGPU="no"
 detect_hw() {
@@ -533,7 +685,7 @@ auto_profile() {
 }
 
 profile_other() {
-  local cpu_choice gpu_choice def_cpu=1 def_gpu=6 laptop_def=n gaming_def=n gpu_label
+  local cpu_choice gpu_choice def_cpu=1 def_gpu=6 laptop_def=n gpu_label
   echo
   printf '  %s┌─ CUSTOM HARDWARE %s%s\n' "$CY" "$(rep ─ 44)" "$C0"
   printf '  %s│%s  A few questions so the right drivers get installed.\n' "$CY" "$C0"
@@ -579,8 +731,9 @@ profile_other() {
   [[ "$DET_LAPTOP" == yes ]] && laptop_def=y
   confirm HW_LAPTOP "Is this a laptop (battery, power profiles)?" "$laptop_def"
 
-  [[ "$HW_NVIDIA" == yes || "$HW_GPU_BASE" == amd ]] && gaming_def=y
-  confirm HW_GAMING "Install Lutris + Heroic for gaming? (Steam is always included)" "$gaming_def"
+  # A dedicated GPU ticks the gaming apps by default in the app checklist
+  HW_GAMING="no"
+  if [[ "$HW_NVIDIA" == yes || "$HW_GPU_BASE" == amd ]]; then HW_GAMING="yes"; fi
 
   HW_POWERD="no"; HW_EXTRA_PARAMS=""
   MACHINE="other"
@@ -1033,6 +1186,27 @@ export TILE_TMP="$tmp"
 exec bash "$tmp/tile.sh" --update "$@"
 EOF
 
+  cat > "$ROOT/usr/local/bin/tile-apps" <<'EOF'
+#!/bin/bash
+# tile-apps — add or remove apps from Tile's catalog. See: tile-apps --help
+exec bash /usr/local/share/tile/tile.sh --apps "$@"
+EOF
+
+  cat > "$ROOT/usr/local/bin/tile-dns" <<'EOF'
+#!/bin/bash
+# tile-dns — choose encrypted DNS (DNS over TLS). See: tile-dns --help
+exec bash /usr/local/share/tile/tile.sh --dns "$@"
+EOF
+
+  cat > "$ROOT/usr/local/bin/tile-sysmon" <<'EOF'
+#!/bin/bash
+# Ctrl+Shift+Esc: Mission Center if it's installed
+if flatpak info io.missioncenter.MissionCenter >/dev/null 2>&1; then
+  exec flatpak run io.missioncenter.MissionCenter
+fi
+notify-send "Mission Center isn't installed" "Add it with tile-apps"
+EOF
+
   cat > $ROOT/usr/local/bin/tile-theme <<'EOF'
 #!/bin/bash
 # tile-theme [menu|toggle|init|icon|<theme-id>]
@@ -1305,7 +1479,7 @@ hl.bind(mainMod .. " + E",         hl.dsp.exec_cmd(fileManager))
 hl.bind(mainMod .. " + C",         hl.dsp.exec_cmd("tile-clipboard"))
 hl.bind(mainMod .. " + T",         hl.dsp.exec_cmd("tile-theme menu"))
 hl.bind(mainMod .. " + SHIFT + T", hl.dsp.exec_cmd("tile-theme toggle"))
-hl.bind("CTRL + SHIFT + Escape",   hl.dsp.exec_cmd("flatpak run io.missioncenter.MissionCenter"))
+hl.bind("CTRL + SHIFT + Escape",   hl.dsp.exec_cmd("tile-sysmon"))
 hl.bind(mainMod .. " + F1",        hl.dsp.exec_cmd("tile-keybinds"))
 hl.bind(mainMod .. " + L",         hl.dsp.exec_cmd("loginctl lock-session"))
 hl.bind(mainMod .. " + Escape",    hl.dsp.exec_cmd("tile-powermenu"))
@@ -1812,6 +1986,9 @@ EOF
 }
 
 do_configure() {
+  if [[ "$DNS_PROVIDER" != off ]]; then
+    write_dns_conf /mnt/etc/systemd/resolved.conf.d/tile-dns.conf "$DNS_PROVIDER"
+  fi
   declare -p USERNAME FULLNAME HOSTNAME TIMEZONE LANG_LOCALE FORMAT_LOCALE \
              KERNEL_PARAMS CRYPT_UUID SERVICES BOOT_TIMEOUT MKINIT_HOOKS \
              > /mnt/root/install.env
@@ -1921,11 +2098,16 @@ do_windows() {
 }
 
 do_flatpaks() {
-  arch-chroot /mnt flatpak remote-add --if-not-exists flathub "$FLATHUB" &&
+  arch-chroot /mnt flatpak remote-add --if-not-exists flathub "$FLATHUB" || return 1
+  (( ${#FLATPAKS[@]} > 0 )) || return 0
   arch-chroot /mnt flatpak install -y --noninteractive --system flathub "${FLATPAKS[@]}"
 }
 
 do_finalize() {
+  local install_line=""
+  if (( ${#FLATPAKS[@]} > 0 )); then
+    install_line="ExecStart=/usr/bin/flatpak install -y --noninteractive --or-update --system flathub ${FLATPAKS[*]}"
+  fi
   if [[ "$FLATPAK_OK" == "no" || "$NVIDIA" == "yes" ]]; then
     cat > /mnt/etc/systemd/system/flatpak-firstboot.service <<EOF
 [Unit]
@@ -1937,7 +2119,7 @@ ConditionPathExists=!/var/lib/flatpak-firstboot.done
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/flatpak remote-add --if-not-exists flathub $FLATHUB
-ExecStart=/usr/bin/flatpak install -y --noninteractive --or-update --system flathub ${FLATPAKS[*]}
+$install_line
 ExecStart=/usr/bin/flatpak update -y --noninteractive --system
 ExecStartPost=/usr/bin/touch /var/lib/flatpak-firstboot.done
 ExecStartPost=/usr/bin/systemctl disable flatpak-firstboot.service
@@ -1950,6 +2132,9 @@ WantedBy=multi-user.target
 EOF
     arch-chroot /mnt systemctl enable flatpak-firstboot.service
   fi
+  # systemd-resolved answers all DNS (encrypted when secure DNS is on). The link
+  # is made from outside arch-chroot, where /etc/resolv.conf is bind-mounted.
+  ln -sf ../run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
   if [[ "$SNAPSHOTS" == yes ]]; then
     arch-chroot /mnt snapper --no-dbus -c root create -d "Tile v$VERSION fresh install" || true
   fi
@@ -1965,14 +2150,18 @@ EOF
 # /etc/tile/machine.env remembers what this machine is, so tile-update can
 # regenerate exactly the configs the installer would write for it.
 MACHINE_ENV_KEYS=(MACHINE MACHINE_LABEL HW_CPU HW_GPU_BASE HW_NVIDIA HW_NVIDIA_MODERN
-                  HW_LAPTOP HW_GAMING HW_POWERD HW_EXTRA_PARAMS BOOT_TIMEOUT SNAPSHOTS)
+                  HW_LAPTOP HW_GAMING HW_POWERD HW_EXTRA_PARAMS BOOT_TIMEOUT SNAPSHOTS
+                  APPS DNS_PROVIDER)
 
 write_machine_env() {
   local key
   {
     echo "# Tile machine profile: written by tile.sh, read by tile-update."
     echo "# Change it with: tile-update --reconfigure"
-    for key in "${MACHINE_ENV_KEYS[@]}"; do printf '%s=%q\n' "$key" "${!key}"; done
+    for key in "${MACHINE_ENV_KEYS[@]}"; do
+      [[ -v "$key" ]] || continue
+      printf '%s=%q\n' "$key" "${!key}"
+    done
   } > "$1"
 }
 
@@ -1982,7 +2171,10 @@ write_lists() {
   local dir="$1"
   mkdir -p "$dir"
   printf '%s\n' "${COMMON_PKGS[@]}" "${EXTRA_PKGS[@]}" "${MACHINE_PKGS[@]}" > "$dir/packages"
-  printf '%s\n' "${COMMON_FLATPAKS[@]}" "${MACHINE_FLATPAKS[@]}" > "$dir/flatpaks"
+  local -a apps=()
+  read -ra apps <<< "${APPS-}"
+  printf '%s\n' "${apps[@]}" > "$dir/flatpaks"
+  printf '%s\n' "${APP_TABLE[@]%%|*}" > "$dir/catalog"
   printf '%s\n' "${COMMON_SERVICES[@]}" "${MACHINE_SERVICES[@]}" > "$dir/services"
   if [[ "$SNAPSHOTS" == yes ]]; then
     printf '%s\n' "${SNAPSHOT_PKGS[@]}" >> "$dir/packages"
@@ -2011,6 +2203,7 @@ render_mode() {
 
 # Interactive: detect + pick the profile, then save it to $1.
 machine_setup() {
+  unset APPS DNS_PROVIDER
   FW_BITS=$(cat /sys/firmware/efi/fw_platform_size 2>/dev/null || echo "64")
   select_profile
   SNAPSHOTS="no"
@@ -2055,6 +2248,7 @@ Usage: tile-update [options]
 
 Configs you edited are kept; Tile's new version is saved next to them as *.tile-new.
 Backups: ~/.local/state/tile/backups (your configs), /var/lib/tile/backups (system files).
+Related: tile-apps (add or remove apps), tile-dns (encrypted DNS).
 EOF
 }
 
@@ -2215,8 +2409,28 @@ tile_update() {
     env="$UPD_TMP/machine.env"
   fi
 
+  # Profiles from before 3.3 have no app selection or DNS choice yet: take the
+  # apps that are installed now, and the DNS that is configured now.
+  local envtmp="$UPD_TMP/machine.env.new" installed_now row id
+  unset APPS DNS_PROVIDER
   # shellcheck source=/dev/null
   source "$env"            # MACHINE_LABEL etc. for the plan below
+  cp "$env" "$envtmp"
+  if [[ -z "${APPS+x}" ]]; then
+    APPS=""
+    installed_now=$(flatpak list --app --system --columns=application 2>/dev/null || true)
+    for row in "${APP_TABLE[@]}"; do
+      id="${row%%|*}"
+      if grep -qxF "$id" <<< "$installed_now"; then APPS+="${APPS:+ }$id"; fi
+    done
+    printf 'APPS=%q\n' "$APPS" >> "$envtmp"
+  fi
+  if [[ -z "${DNS_PROVIDER+x}" ]]; then
+    DNS_PROVIDER=$(dns_current)
+    if [[ "$DNS_PROVIDER" == off ]]; then DNS_NOTE="yes"; fi
+    printf 'DNS_PROVIDER=%q\n' "$DNS_PROVIDER" >> "$envtmp"
+  fi
+  if ! cmp -s "$env" "$envtmp"; then env="$envtmp"; fi
 
   # --- render the new Tile into a staging root ---
   stage="$UPD_TMP/stage"
@@ -2289,6 +2503,13 @@ tile_update() {
     [[ -n "$item" ]] || continue
     systemctl is-enabled --quiet "$item" 2>/dev/null || add_svc+=("$item")
   done < <(new_lines "$lists/services" "$applied/services")
+  # Apps new to the catalog are announced, never installed unasked
+  NEW_APPS=()
+  if [[ -f "$applied/catalog" ]]; then
+    while IFS= read -r item; do
+      if [[ -n "$item" ]]; then NEW_APPS+=("$(app_name "$item")"); fi
+    done < <(new_lines "$lists/catalog" "$applied/catalog")
+  fi
 
   # --- the plan ---
   local plan=("From     : $from" "To       : v$VERSION" "Profile  : ${MACHINE_LABEL:-unknown}")
@@ -2297,6 +2518,7 @@ tile_update() {
   (( ${#add_pkgs[@]} > 0 )) && wrap_into plan "Packages :" "${add_pkgs[@]}"
   (( ${#add_flat[@]} > 0 )) && wrap_into plan "Apps     :" "${add_flat[@]}"
   (( ${#add_svc[@]} > 0 ))  && wrap_into plan "Services :" "${add_svc[@]}"
+  (( ${#NEW_APPS[@]} > 0 )) && wrap_into plan "New apps :" "${NEW_APPS[@]}"
   echo
   box "TILE UPDATE PLAN" "${plan[@]}"
   if (( ${#U_KEEP[@]} > 0 )); then
@@ -2396,8 +2618,8 @@ tile_update() {
 
   # --- record the new state (version last: a failed run retries next time) ---
   sudo mkdir -p "$SYS/var/lib/tile" "$SYS/etc/tile"
-  sudo install -m 644 "$lists/packages" "$lists/flatpaks" "$lists/services" "$SYS/var/lib/tile/"
-  if [[ "$env" == "$UPD_TMP/machine.env" ]]; then sudo install -m 644 "$env" "$SYS/etc/tile/machine.env"; fi
+  sudo install -m 644 "$lists/packages" "$lists/flatpaks" "$lists/services" "$lists/catalog" "$SYS/var/lib/tile/"
+  if [[ "$env" != "$SYS/etc/tile/machine.env" ]]; then sudo install -m 644 "$env" "$SYS/etc/tile/machine.env"; fi
   sudo install -m 644 "$TILE_SELF" "$SYS/usr/local/share/tile/tile.sh"
   printf '%s\n' "$VERSION" | sudo tee "$SYS/usr/local/share/tile/version" >/dev/null
   TILE_UPDATED="$from -> v$VERSION"
@@ -2437,7 +2659,7 @@ update_main() {
   TILE_SELF=$(readlink -f "${BASH_SOURCE[0]}")
   UPD_TMP="${TILE_TMP:-$(mktemp -d -t tile-update.XXXXXX)}"
   REBOOT="no"; TILE_UPDATED=""; USER_BACKUP=""; SUDO_KEEPALIVE=""
-  SYS_CHANGED=(); U_NEW=(); U_UPDATE=(); U_KEEP=(); U_SAME=(); U_MINE=()
+  SYS_CHANGED=(); U_NEW=(); U_UPDATE=(); U_KEEP=(); U_SAME=(); U_MINE=(); NEW_APPS=(); DNS_NOTE="no"
   trap 'cursor_on; [[ -n "$SUDO_KEEPALIVE" ]] && kill "$SUDO_KEEPALIVE" 2>/dev/null; rm -rf "$UPD_TMP"' EXIT
 
   exec 9>"${XDG_RUNTIME_DIR:-/tmp}/tile-update.lock"
@@ -2471,6 +2693,8 @@ update_main() {
   fi
   [[ -n "$USER_BACKUP" ]] && summary+=("Backup   : ${USER_BACKUP/#$HOME/\~}")
   [[ "$REBOOT" == yes ]] && summary+=("Reboot   : recommended (new kernel installed)")
+  (( ${#NEW_APPS[@]} > 0 )) && summary+=("New apps : ${#NEW_APPS[@]} in the catalog -> add them with tile-apps")
+  [[ "$DNS_NOTE" == yes ]] && summary+=("New      : secure DNS -> set it up with tile-dns")
   echo
   box "$( [[ $CHECK == yes ]] && echo "CHECK COMPLETE" || echo "UPDATE COMPLETE" )" "${summary[@]}"
   if [[ -n "$TILE_UPDATED" ]] && (( ${#U_KEEP[@]} > 0 )); then
@@ -2481,6 +2705,185 @@ update_main() {
 }
 
 # =============================================================================
+#  APPS MODE — tile.sh --apps (started by /usr/local/bin/tile-apps)
+# =============================================================================
+apps_usage() {
+  cat <<EOF
+tile-apps — add or remove apps from Tile's catalog (Flathub)
+
+Usage: tile-apps            Show the checklist; ticked = installed
+       tile-apps --list     List the catalog and what's installed
+
+Removed apps keep their settings in ~/.var/app/<app id>.
+EOF
+}
+
+installed_catalog_apps() {   # catalog ids that are installed system-wide
+  local installed row id
+  installed=$(flatpak list --app --system --columns=application 2>/dev/null || true)
+  for row in "${APP_TABLE[@]}"; do
+    id="${row%%|*}"
+    if grep -qxF "$id" <<< "$installed"; then echo "$id"; fi
+  done
+}
+
+apps_main() {
+  local arg list_only="no" id go row name cat _def
+  local -a cur=() chosen=() add=() remove=() add_names=() remove_names=()
+  for arg in "$@"; do
+    case "$arg" in
+      --list)    list_only="yes" ;;
+      -h|--help) apps_usage; return 0 ;;
+      *)         apps_usage; return 1 ;;
+    esac
+  done
+  [[ $EUID -ne 0 ]] || die "Run tile-apps as your normal user, not root."
+  command -v flatpak >/dev/null || die "Flatpak isn't installed."
+  mapfile -t cur < <(installed_catalog_apps)
+
+  if [[ "$list_only" == yes ]]; then
+    for row in "${APP_TABLE[@]}"; do
+      IFS='|' read -r id name cat _def <<< "$row"
+      if in_list "$id" "${cur[@]}"; then printf '  %s[x]%s ' "$GR" "$C0"; else printf '  [ ] '; fi
+      printf '%-15s %s%-12s %s%s\n' "$name" "$DIM" "$cat" "$id" "$C0"
+    done
+    return 0
+  fi
+
+  printf '\n   %sTILE APPS%s  %sticked = installed%s\n' "$CY" "$C0" "$DIM" "$C0"
+  pick_apps "${cur[@]}"
+  read -ra chosen <<< "$APPS"
+  for id in "${chosen[@]}"; do in_list "$id" "${cur[@]}" || { add+=("$id"); add_names+=("$(app_name "$id")"); }; done
+  for id in "${cur[@]}"; do in_list "$id" "${chosen[@]}" || { remove+=("$id"); remove_names+=("$(app_name "$id")"); }; done
+
+  if (( ${#add[@]} == 0 && ${#remove[@]} == 0 )); then
+    ok "No changes."
+    return 0
+  fi
+  local plan=()
+  (( ${#add[@]} > 0 ))    && wrap_into plan "Install  :" "${add_names[@]}"
+  (( ${#remove[@]} > 0 )) && wrap_into plan "Remove   :" "${remove_names[@]}"
+  echo
+  box "APP CHANGES" "${plan[@]}"
+  if (( ${#remove[@]} > 0 )); then note "Removed apps keep their settings in ~/.var/app (delete a folder there to wipe one)."; fi
+  confirm go "Apply these changes?" y
+  [[ "$go" == yes ]] || { note "Nothing was changed."; return 0; }
+  sudo -v || die "sudo is needed to install or remove apps."
+
+  if (( ${#add[@]} > 0 )); then
+    sudo flatpak remote-add --if-not-exists --system flathub "$FLATHUB"
+    if sudo flatpak install -y --noninteractive --system flathub "${add[@]}"; then ok "Installed: ${add_names[*]}"
+    else warn "Some apps couldn't be installed — check the output above."; fi
+  fi
+  if (( ${#remove[@]} > 0 )); then
+    if sudo flatpak uninstall -y --noninteractive --system "${remove[@]}"; then ok "Removed: ${remove_names[*]}"
+    else warn "Some apps couldn't be removed — check the output above."; fi
+    sudo flatpak uninstall -y --noninteractive --unused --system >/dev/null 2>&1 || true
+  fi
+
+  # Remember the choice, so tile-update never re-adds or drops these apps
+  set_machine_env APPS "$APPS"
+  if [[ -d "$SYS/var/lib/tile" ]]; then
+    printf '%s\n' "${chosen[@]}" | sudo tee "$SYS/var/lib/tile/flatpaks" >/dev/null
+  fi
+  return 0
+}
+
+# =============================================================================
+#  DNS MODE — tile.sh --dns (started by /usr/local/bin/tile-dns)
+# =============================================================================
+dns_usage() {
+  cat <<EOF
+tile-dns — encrypted DNS (DNS over TLS) through systemd-resolved
+
+Usage: tile-dns                              Pick a DNS service
+       tile-dns cloudflare|adguard|quad9|off Switch directly
+       tile-dns --status                     Show what's in use
+
+Wi-Fi with a login page (hotels, trains, cafés) often blocks encrypted DNS:
+run "tile-dns off", log in, then switch back.
+EOF
+}
+
+dns_current() {
+  local conf="$SYS/etc/systemd/resolved.conf.d/tile-dns.conf" id
+  if [[ -f "$conf" ]]; then
+    id=$(sed -n 's/^# tile-dns: //p' "$conf")
+    echo "${id:-custom}"
+  else
+    echo "off"
+  fi
+}
+
+dns_main() {
+  local want="" status_only="no" arg current conf tmp link restart_nm="no"
+  local stub="../run/systemd/resolve/stub-resolv.conf"
+  conf="$SYS/etc/systemd/resolved.conf.d/tile-dns.conf"
+  for arg in "$@"; do
+    case "$arg" in
+      cloudflare|adguard|quad9|off) want="$arg" ;;
+      --status)  status_only="yes" ;;
+      -h|--help) dns_usage; return 0 ;;
+      *)         dns_usage; return 1 ;;
+    esac
+  done
+  [[ $EUID -ne 0 ]] || die "Run tile-dns as your normal user, not root."
+  current=$(dns_current)
+
+  printf '\n   %sTILE DNS%s  %sin use: %s%s\n' "$CY" "$C0" "$DIM" "$(dns_label "$current")" "$C0"
+  if [[ "$status_only" == yes ]]; then
+    resolvectl status 2>/dev/null | sed -n '1,/^$/p' | sed 's/^/  /'
+    return 0
+  fi
+  if [[ -z "$want" ]]; then
+    echo
+    note "DNS over TLS encrypts every name lookup, so the network or your ISP"
+    note "can't see or change which sites you look up."
+    pick_dns "$current" "current"
+    want="$DNS_PROVIDER"
+  fi
+  if [[ "$want" == "$current" ]]; then
+    ok "Already using $(dns_label "$want")."
+    return 0
+  fi
+  sudo -v || die "sudo is needed to change DNS settings."
+
+  # Machines installed before Tile 3.3: hand DNS over to systemd-resolved
+  if ! systemctl is-enabled --quiet systemd-resolved 2>/dev/null; then
+    sudo systemctl enable --now systemd-resolved
+  fi
+  link=$(readlink "$SYS/etc/resolv.conf" 2>/dev/null || true)
+  if [[ "$link" != "$stub" && "$link" != "/run/systemd/resolve/stub-resolv.conf" ]]; then
+    sudo ln -sf "$stub" "$SYS/etc/resolv.conf"
+    restart_nm="yes"
+  fi
+
+  if [[ "$want" == off ]]; then
+    sudo rm -f "$conf"
+  else
+    tmp=$(mktemp)
+    write_dns_conf "$tmp" "$want"
+    sudo mkdir -p "$(dirname "$conf")"
+    sudo install -m 644 "$tmp" "$conf"
+    rm -f "$tmp"
+  fi
+  sudo systemctl restart systemd-resolved
+  if [[ "$restart_nm" == yes ]]; then
+    note "Restarting NetworkManager, so the network reconnects briefly..."
+    sudo systemctl restart NetworkManager
+    sleep 4
+  fi
+  set_machine_env DNS_PROVIDER "$want"
+
+  sleep 1
+  if resolvectl query archlinux.org >/dev/null 2>&1; then
+    ok "DNS: $(dns_label "$want") — lookups work."
+  else
+    warn "DNS: $(dns_label "$want") — but lookups are failing right now."
+    warn "On Wi-Fi with a login page? Run: tile-dns off, log in, then switch back."
+  fi
+}
+# =============================================================================
 #  ENTRY POINT
 # =============================================================================
 install_usage() {
@@ -2489,6 +2892,8 @@ Tile v$VERSION — Arch + Hyprland installer and updater
 
   bash tile.sh                     Install (run as root from the Arch ISO)
   bash tile.sh --update [opts]     Update this machine (what tile-update runs)
+  bash tile.sh --apps              Add or remove apps (what tile-apps runs)
+  bash tile.sh --dns [service]     Choose encrypted DNS (what tile-dns runs)
   bash tile.sh --render DIR [ENV]  Write Tile's files for this machine into DIR
   bash tile.sh --version           Print the version
 EOF
@@ -2497,6 +2902,8 @@ EOF
 case "${1:-}" in
   "")          ;;                                        # install, below
   --update)    shift; update_main "$@" || exit $?; exit 0 ;;
+  --apps)      shift; apps_main "$@" || exit $?; exit 0 ;;
+  --dns)       shift; dns_main "$@" || exit $?; exit 0 ;;
   --render)    render_mode "${2:?usage: tile.sh --render DIR [machine.env]}" "${3:-/etc/tile/machine.env}" || exit $?; exit 0 ;;
   --version)   echo "$VERSION"; exit 0 ;;
   -h|--help)   install_usage; exit 0 ;;
@@ -2594,6 +3001,18 @@ confirm SNAPSHOTS "Set up Btrfs snapshots?" y
 if [[ "$SNAPSHOTS" == yes ]]; then ok "Snapshots: ${CY}on${C0} (snapper + snap-pac)"
 else ok "Snapshots: ${DIM}off${C0}"; fi
 
+echo
+mapfile -t DEF_APPS < <(default_apps)
+pick_apps "${DEF_APPS[@]}"
+read -ra SEL_APPS <<< "$APPS"
+ok "Apps: ${CY}${#SEL_APPS[@]}${C0} selected"
+
+echo
+note "Secure DNS encrypts every name lookup (DNS over TLS), so the network"
+note "or your ISP can't see or change which sites you look up."
+pick_dns "$DEFAULT_DNS" "recommended"
+ok "DNS: ${CY}$(dns_label "$DNS_PROVIDER")${C0}"
+
 WIN_ESP=""
 ADD_WINDOWS="no"
 if [[ "$IS_LAPTOP" == "no" ]]; then
@@ -2622,7 +3041,7 @@ fi
 SUBVOLS=(@ @home @log @pkg)
 PKGS=("${COMMON_PKGS[@]}" "${MACHINE_PKGS[@]}")
 SERVICES=("${COMMON_SERVICES[@]}" "${MACHINE_SERVICES[@]}")
-FLATPAKS=("${COMMON_FLATPAKS[@]}" "${MACHINE_FLATPAKS[@]}")
+FLATPAKS=("${SEL_APPS[@]}")
 if [[ "$SNAPSHOTS" == yes ]]; then
   SUBVOLS+=(@snapshots)
   PKGS+=("${SNAPSHOT_PKGS[@]}")
@@ -2649,11 +3068,13 @@ PLAN=(
   "Desktop  : Hyprland / Waybar / 10 themes (5 dark + 5 light)"
   "Login    : greetd + tuigreet"
   "Firewall : ufw on (incoming blocked, outgoing allowed)"
+  "DNS      : $(dns_label "$DNS_PROVIDER")"
   "Locale   : English UI / Swedish keyboard + formats"
   "Kernel   : $KERNEL_PARAMS"
 )
 wrap_into PLAN "Drivers  :" "${MACHINE_PKGS[@]}"
-wrap_into PLAN "Apps     :" "${APP_NAMES[@]}"
+if (( ${#APP_NAMES[@]} > 0 )); then wrap_into PLAN "Apps     :" "${APP_NAMES[@]}"
+else PLAN+=("Apps     : none (add later with tile-apps)"); fi
 if [[ "$IS_LAPTOP" == "no" ]]; then
   PLAN+=("Windows  : $( [[ $ADD_WINDOWS == yes ]] && echo "in boot menu (read-only copy)" || echo "not in boot menu")")
 fi
@@ -2774,8 +3195,9 @@ NEXT=(
   "4. SUPER+T: Theme menu | SUPER+Shift+T: Dark/Light toggle"
   "5. Wi-Fi: click the network icon in the tray (top right)"
   "6. Keep everything up to date: tile-update"
+  "7. Apps: tile-apps  |  Encrypted DNS: tile-dns"
 )
-n=7
+n=8
 if [[ "$FLATPAK_OK" == "no" || "$NVIDIA" == "yes" ]]; then
   NEXT+=("$n. Apps finish installing in the background once online"
          "   (watch: journalctl -fu flatpak-firstboot)")
