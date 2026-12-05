@@ -2,7 +2,7 @@
 
 An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch ISO, run one script, answer a few questions, and you get an encrypted system with a themed tiling desktop.
 
-It's mostly tailored to my own machines, but it's easy to adapt. Everything lives in one bash file: the installer, the updater, every config file, all ten themes and the wallpaper generator.
+It's mostly tailored to my own machines, but it's easy to adapt. Everything lives in one bash file: the installer, the updater, every config file, all ten themes, the app catalog and the wallpaper generator.
 
 ```bash
 curl -LO https://arch.stromen.se/tile.sh
@@ -28,20 +28,156 @@ bash tile.sh
 - **Desktop**: Hyprland (Lua config), Waybar, fuzzel, mako, hyprlock, hypridle
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
-- **Apps**: Firefox, Thunar and kitty, plus Discord, Signal, Spotify, VSCodium, VLC, Steam, Bitwarden and Mission Center from Flathub
+- **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 17 Flathub apps
+- **Secure DNS** (optional): encrypted DNS over TLS via Cloudflare, AdGuard DNS or Quad9
 - **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
-- **Updates**: `tile-update` updates the system, the apps and Tile itself
+- **Signed updates**: `tile-update` updates the system, the apps and Tile itself, and only runs releases signed with the release key
+
+## Commands
+
+These are installed in `/usr/local/bin`. Run them as your normal user; they ask for your password when they need it.
+
+### `tile-update`: update everything
+
+```bash
+tile-update
+```
+
+Shows new [Arch news](https://archlinux.org/news/), updates packages and Flatpak apps, then updates Tile itself if a new version has been published. You see a plan before anything changes.
+
+| Option | What it does |
+|---|---|
+| `--check` | Show what would change, without changing anything |
+| `--system` | Arch news, packages and Flatpak only |
+| `--tile` | Tile only |
+| `--replace` | Use Tile's version of configs you edited (yours are backed up) |
+| `--force` | Re-apply Tile even if the version hasn't changed |
+| `--reconfigure` | Answer the hardware questions again |
+| `-y`, `--yes` | Don't ask for confirmation |
+
+If you edited one of Tile's configs and the new version changes it too, your file is kept and Tile's goes next to it as `.tile-new`. Compare them with `diff -u ~/.config/<file>{,.tile-new}`.
+
+### `tile-apps`: add or remove apps
+
+```bash
+tile-apps          # checklist: ticked = installed
+tile-apps --list   # show the catalog and what's installed
+```
+
+Tick or untick apps by number and press Enter. Tile shows what it will install and remove, and asks before doing it. Removed apps keep their settings in `~/.var/app/<app id>`.
+
+| Category | Apps |
+|---|---|
+| Chat | Discord, Signal |
+| Media | Spotify, VLC |
+| Office | LibreOffice, Calendar, Zotero |
+| Development | VSCodium, VS Code |
+| AI | Alpaca |
+| Security | Bitwarden |
+| System | Mission Center, Remmina, Gear Lever |
+| Gaming | Steam, Lutris, Heroic |
+
+### `tile-dns`: encrypted DNS
+
+```bash
+tile-dns              # pick a service
+tile-dns quad9        # or: cloudflare, adguard, off
+tile-dns --status     # show what's in use
+```
+
+| Service | What it does |
+|---|---|
+| Cloudflare | Fast, no filtering |
+| AdGuard DNS | Blocks ads and trackers |
+| Quad9 | Blocks known malware domains; Swiss non-profit |
+| Off | Uses the network's own DNS, unencrypted |
+
+Wi-Fi with a login page (hotels, trains, cafés) often blocks encrypted DNS. Run `tile-dns off`, log in, then switch back.
+
+### `tile-theme`: change the theme
+
+```bash
+tile-theme                # menu (same as Super + T)
+tile-theme toggle         # dark <-> light (same as Super + Shift + T)
+tile-theme nordic-light   # switch directly
+```
+
+Themes: `tokyo-dark`, `tokyo-light`, `matcha-dark`, `matcha-light`, `sunset-dark`, `sunset-light`, `nordic-dark`, `nordic-light`, `rose-dark`, `rose-light`.
+
+### Desktop helpers
+
+These are mostly started by keyboard shortcuts, but you can run them from a terminal too.
+
+| Command | What it does | Shortcut |
+|---|---|---|
+| `tile-screenshot area` | Screenshot of an area, saved to `~/Pictures/Screenshots` and copied | `Print`, `Super + Shift + S` |
+| `tile-screenshot screen` | Screenshot of the whole screen | `Shift + Print` |
+| `tile-clipboard` | Clipboard history | `Super + C` |
+| `tile-powermenu` | Lock, log out, suspend, reboot or shut down | `Super + Esc` |
+| `tile-keybinds` | List of all shortcuts | `Super + F1` |
+| `tile-sysmon` | Opens Mission Center, if it's installed | `Ctrl + Shift + Esc` |
+
+## Requirements
+
+- A UEFI machine (no Legacy/CSM boot)
+- The official [Arch Linux ISO](https://archlinux.org/download/)
+- An internet connection. For Wi-Fi on the ISO, run `iwctl` → `station wlan0 connect "Network name"`
+
+## Install
+
+Boot the Arch ISO, then:
+
+```bash
+loadkeys sv-latin1                     # optional: Swedish keyboard on the ISO
+curl -LO https://arch.stromen.se/tile.sh
+bash tile.sh                           # FAST=1 bash tile.sh skips the animations
+```
+
+The installer detects your hardware, then asks for:
+
+- a drive
+- a username and a hostname
+- whether to set up snapshots
+- which apps to install
+- which DNS service to use
+- two passwords: disk encryption and login
+
+It shows the full plan and only starts after you type `ERASE`. Passwords go to `cryptsetup` and `chpasswd` through stdin, so they never appear in the process list or the log.
+
+Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
+
+## Using the desktop
+
+| Keys | Action |
+|---|---|
+| `Super` | App launcher |
+| `Super + Enter` | Terminal |
+| `Super + B` / `Super + E` | Firefox / files |
+| `Super + Q` | Close window |
+| `Super + F` / `Super + V` | Fullscreen / float |
+| `Super + Arrows` | Move focus (`+ Shift` moves the window) |
+| `Super + 1–0` | Switch workspace (`+ Shift` sends the window there) |
+| `Super + S` | Scratchpad (a hidden workspace) |
+| `Super + T` | Theme menu |
+| `Super + Shift + T` | Switch between dark and light |
+| `Super + C` | Clipboard history |
+| `Super + L` / `Super + Esc` | Lock / power menu |
+| `Print` | Screenshot of an area |
+| `Ctrl + Shift + Esc` | System monitor (Mission Center) |
+| `Super + F1` | All shortcuts |
 
 ## How it works
 
 ### One file
 
-`tile.sh` is the whole project. The config files (Hyprland, Waybar, kitty, mako, hypridle and the rest) are written out from heredocs inside the script, so there's nothing else to download. The same file can run in three modes:
+`tile.sh` is the whole project. The config files (Hyprland, Waybar, kitty, mako, hypridle and the rest) are written out from heredocs inside the script, so there's nothing else to download. The same file runs in several modes:
 
 | Command | What it does |
 |---|---|
 | `bash tile.sh` | Installs Arch from the live ISO (as root) |
 | `bash tile.sh --update` | Updates an installed machine (what `tile-update` runs) |
+| `bash tile.sh --apps` | Adds or removes apps (what `tile-apps` runs) |
+| `bash tile.sh --dns` | Chooses encrypted DNS (what `tile-dns` runs) |
 | `bash tile.sh --render DIR` | Writes all of Tile's files for this machine into `DIR`, without touching the system |
 
 The installer and the updater generate configs with the same code, so they can never drift apart.
@@ -53,11 +189,11 @@ The script reads the CPU maker from `/proc/cpuinfo`, the graphics from `lspci` (
 | Profile | Hardware | Extras |
 |---|---|---|
 | Laptop | Intel CPU and graphics | power-profiles-daemon, battery in Waybar |
-| Desktop | AMD CPU and graphics | Lutris, Heroic, Windows added to the boot menu if found |
-| Gaming laptop | Intel + NVIDIA | `nvidia-open`, `prime-run`, suspend/resume services, Lutris, Heroic |
-| Other | Anything else | Asks about CPU, graphics, form factor and gaming, with the detected answers pre-selected |
+| Desktop | AMD CPU and graphics | Gaming apps pre-ticked, Windows added to the boot menu if found |
+| Gaming laptop | Intel + NVIDIA | `nvidia-open`, `prime-run`, suspend/resume services, gaming apps pre-ticked |
+| Other | Anything else | Asks about CPU, graphics and form factor, with the detected answers pre-selected |
 
-The answers are saved in `/etc/tile/machine.env`, so `tile-update` can later regenerate exactly the same setup.
+The answers, the chosen apps and the DNS service are saved in `/etc/tile/machine.env`, so `tile-update` can later regenerate exactly the same setup.
 
 ### Disk layout
 
@@ -76,97 +212,68 @@ The answers are saved in `/etc/tile/machine.env`, so `tile-update` can later reg
 
 All subvolumes are mounted with `noatime,compress=zstd`. Swap is zram, sized at half the RAM up to 8 GiB, so nothing is swapped to disk. TRIM is passed through the encryption (`fstrim.timer`), which keeps SSDs fast. The trade-off is that someone reading the raw disk can see which blocks are free.
 
+### Apps
+
+The catalog is `APP_TABLE` at the top of the script: one row per app, with its Flathub ID, name, category and default. The installer shows it as a checklist. Gaming apps are pre-ticked on machines with a dedicated GPU, and the rest follow each row's default.
+
+`tile-update` never installs an app you didn't choose. When a new Tile version adds an app to the catalog, the update only mentions it, and you can add it with `tile-apps`.
+
+### Secure DNS
+
+DNS goes through systemd-resolved, with `/etc/resolv.conf` linked to its local stub. Secure DNS adds `/etc/systemd/resolved.conf.d/tile-dns.conf`:
+
+- `DNSOverTLS=yes` makes encryption mandatory.
+- `Domains=~.` sends every lookup to the chosen servers instead of the network's.
+- An empty `FallbackDNS=` means nothing ever falls back to plain-text DNS.
+- Each server is given as `IP#hostname`, so its TLS certificate is checked.
+
 ### Themes and wallpapers
 
 Every theme is a single row in `THEME_TABLE` at the top of the script: 14 colours per theme. From that one row the installer generates the Waybar stylesheet, kitty colours, fuzzel and mako configs, a lock-screen config, and a small `.theme` file. When you switch themes, `tile-theme` re-points a few symlinks, sets the GTK theme and icon set, and applies the window border colours live with `hyprctl eval`.
 
 The wallpapers aren't image files in the repo. They're drawn during the install by a small Python script embedded in `tile.sh`. It needs no image libraries: it computes a 1920×1080 gradient with soft colour glows and a faint dot grid pixel by pixel, then encodes the PNG itself with `zlib`. Adding a theme is one new row in `THEME_TABLE`, and optionally a matching wallpaper entry.
 
-### tile-update
+### tile-update and signed releases
 
-`/usr/local/bin/tile-update` is a small launcher. It downloads the published `tile.sh` over HTTPS and checks it before running anything: the file needs the right first line, the `TILE_SCRIPT="tile"` marker, a valid `VERSION` and no bash syntax errors. If any check fails, or the site can't be reached, it falls back to the copy already installed and only updates packages. Because the update logic ships inside `tile.sh`, the newest version of the updater always does the work.
+`/usr/local/bin/tile-update` is a small launcher. It downloads the published `tile.sh` and its signature, `tile.sh.minisig`, over HTTPS, and checks them before running anything:
+
+1. The file needs the right first line, the `TILE_SCRIPT="tile"` marker, a valid `VERSION` and no bash syntax errors.
+2. The signature must verify with [minisign](https://jedisct1.github.io/minisign/) against the release key, installed in `/usr/local/share/tile/minisign.pub`.
+
+If either check fails, or the site can't be reached, it runs the copy already installed instead: packages and apps still update, Tile itself doesn't. Because the update logic ships inside `tile.sh`, the newest version of the updater always does the work.
 
 A run goes like this:
 
-1. Shows new [Arch news](https://archlinux.org/news/) since the last update.
+1. Shows new Arch news since the last update; if there is any, it asks before continuing.
 2. Runs `pacman -Syu`, then updates Flatpak apps.
 3. If the published `VERSION` is higher than the installed one, it generates the new Tile files into a temporary folder and compares them with what's installed.
 4. Shows a plan, and only continues once you confirm it.
 5. Replaces system files one at a time (each fully written before being swapped in), backing up the old ones to `/var/lib/tile/backups`.
-6. Updates your configs in `~/.config`. Tile stores a SHA-256 hash of every config it installed. If a file's hash no longer matches, you've edited it, so your version is kept and Tile's goes next to it as `.tile-new`.
-7. Installs packages, apps and services that the new version adds. It never removes anything.
+6. Updates your configs in `~/.config`. Tile stores a SHA-256 hash of every config it installed. If a file's hash no longer matches, you've edited it, so your version is kept.
+7. Installs packages and services the new version needs. It never removes anything.
 8. Reloads Hyprland, Waybar and mako.
-
-## Requirements
-
-- A UEFI machine (no Legacy/CSM boot)
-- The official [Arch Linux ISO](https://archlinux.org/download/)
-- An internet connection. For Wi-Fi on the ISO, run `iwctl` → `station wlan0 connect "Network name"`
-
-## Install
-
-Boot the Arch ISO, then:
-
-```bash
-loadkeys sv-latin1                     # optional: Swedish keyboard on the ISO
-curl -LO https://arch.stromen.se/tile.sh
-bash tile.sh                           # FAST=1 bash tile.sh skips the animations
-```
-
-The script detects your hardware, asks for a drive, a username, a hostname and two passwords (disk encryption and login), shows the full plan, and only starts after you type `ERASE`. Passwords go to `cryptsetup` and `chpasswd` through stdin, so they never appear in the process list or the log.
-
-Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
-
-## Updating
-
-```bash
-tile-update
-```
-
-| Option | What it does |
-|---|---|
-| `--check` | Show what would change, without changing anything |
-| `--system` | Packages and Flatpak only |
-| `--tile` | Tile only |
-| `--replace` | Use Tile's version of configs you edited (yours are backed up) |
-| `--force` | Re-apply Tile even if the version hasn't changed |
-| `--reconfigure` | Answer the hardware questions again |
-
-Machines installed before v3.1 need this once to get `tile-update`:
-
-```bash
-curl -fsSL https://arch.stromen.se/tile.sh -o /tmp/tile.sh && bash /tmp/tile.sh --update
-```
-
-## Using the desktop
-
-| Keys | Action |
-|---|---|
-| `Super` | App launcher |
-| `Super + Enter` | Terminal |
-| `Super + B` / `Super + E` | Firefox / files |
-| `Super + Q` | Close window |
-| `Super + F` / `Super + V` | Fullscreen / float |
-| `Super + Arrows` | Move focus (`+ Shift` moves the window) |
-| `Super + 1–0` | Switch workspace (`+ Shift` sends the window there) |
-| `Super + T` | Theme menu |
-| `Super + Shift + T` | Switch between dark and light |
-| `Super + C` | Clipboard history |
-| `Super + L` / `Super + Esc` | Lock / power menu |
-| `Print` | Screenshot of an area |
-| `Super + F1` | All shortcuts |
-
-From a terminal you can also run `tile-theme nordic-light`, or `tile-theme` on its own for the menu.
 
 ## Customising
 
-The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, Flatpak apps and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
+The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, `APP_TABLE`, `DNS_TABLE` and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
 
-Updates are released by bumping `VERSION` at the top of `tile.sh` and pushing the file. Installed machines pick up the change on their next `tile-update`. A change pushed without a version bump only reaches fresh installs. A GitHub Actions check runs `bash -n` and ShellCheck on every push, and warns when `tile.sh` has changed but `VERSION` has not.
+### Releasing an update
+
+1. Make the changes and bump `VERSION` at the top of `tile.sh`.
+2. Sign the final file:
+   ```bash
+   minisign -Sm tile.sh
+   ```
+3. Publish `tile.sh` and `tile.sh.minisig` together.
+
+Installed machines pick up the release on their next `tile-update`. A change pushed without a version bump only reaches fresh installs, and a `tile.sh` without a matching signature is refused. A GitHub Actions check runs `bash -n` and ShellCheck on every push. It fails if the signature doesn't match `tile.sh`, and warns when `tile.sh` has changed but `VERSION` has not.
+
+The release key's public half is `TILE_PUBKEY` in `tile.sh`. To run your own fork, generate a key pair with `minisign -G`, put your public key there, and keep the secret key out of the repository.
 
 ## Notes
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
-- **Trust**: `tile-update` runs whatever `tile.sh` is published, with your sudo rights, and the file isn't signed yet. Keep the GitHub account and the domain well protected.
+- **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
+- **Zotero and VS Code** on Flathub are community repackages, not official builds.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
