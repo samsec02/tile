@@ -29,6 +29,7 @@ bash tile.sh
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
 - **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 17 Flathub apps
+- **Welcome window**: opens on the first login and shows the app installs until they're done
 - **Secure DNS** (optional): encrypted DNS over TLS via Cloudflare, AdGuard DNS or Quad9
 - **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
 - **Signed updates**: `tile-update` updates the system, the apps and Tile itself, and only runs releases signed with the release key
@@ -116,6 +117,7 @@ These are mostly started by keyboard shortcuts, but you can run them from a term
 | `tile-powermenu` | Lock, log out, suspend, reboot or shut down | `Super + Esc` |
 | `tile-keybinds` | List of all shortcuts | `Super + F1` |
 | `tile-sysmon` | Opens Mission Center, if it's installed | `Ctrl + Shift + Esc` |
+| `tile-welcome --page` | The welcome window's page: app install progress and a link to this README | |
 
 ## Requirements
 
@@ -145,6 +147,14 @@ The installer detects your hardware, then asks for:
 It shows the full plan and only starts after you type `ERASE`. Passwords go to `cryptsetup` and `chpasswd` through stdin, so they never appear in the process list or the log.
 
 Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
+
+### First boot
+
+After the reboot, unlock the disk and log in. A small **Welcome to Tile** window opens on the first login, once per user.
+
+The Flathub apps are normally installed during the install. If that step fails, or on NVIDIA machines, they're installed on first boot by `flatpak-firstboot.service` instead. The welcome window shows that progress, refreshes every few seconds, and says **Done :)** when every app is in place, with a desktop notification too. If the apps were already installed, it says so right away.
+
+Closing the window doesn't stop anything; the installs keep running in the background. To follow them in a terminal, run `journalctl -fu flatpak-firstboot`. To open the page again, run `tile-welcome --page`.
 
 ## Using the desktop
 
@@ -273,4 +283,5 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 - **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
 - **Zotero and VS Code** on Flathub are community repackages, not official builds.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
+- **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
