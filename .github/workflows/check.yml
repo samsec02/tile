@@ -1,0 +1,56 @@
+name: Check tile.sh
+
+on:
+  push:
+    paths: ["tile.sh", "tile.sh.minisig", ".github/workflows/check.yml"]
+  pull_request:
+    paths: ["tile.sh", "tile.sh.minisig", ".github/workflows/check.yml"]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Syntax check
+        run: bash -n tile.sh
+
+      - name: tile-update markers
+        run: |
+          grep -qx '#!/usr/bin/env bash' <(head -n 1 tile.sh) || { echo "::error::First line must be #!/usr/bin/env bash"; exit 1; }
+          grep -qx 'TILE_SCRIPT="tile"' tile.sh || { echo "::error::Marker line TILE_SCRIPT=\"tile\" is missing"; exit 1; }
+          grep -Eqx 'VERSION="[0-9]+(\.[0-9]+)*"' tile.sh || { echo "::error::VERSION=\"x.y\" line is missing or malformed"; exit 1; }
+
+      - name: ShellCheck (warnings and errors)
+        run: |
+          shellcheck --version
+          # SC2034/SC2154: values are set through namerefs (ask, pick, confirm),
+          # which ShellCheck can't follow.
+          shellcheck --shell=bash --severity=warning --exclude=SC2034,SC2154 tile.sh
+
+      - name: Signature matches tile.sh
+        run: |
+          key=$(sed -n 's/^TILE_PUBKEY="\(.*\)"$/\1/p' tile.sh)
+          [ -n "$key" ] || { echo "::error::TILE_PUBKEY in tile.sh is empty"; exit 1; }
+          [ -f tile.sh.minisig ] || { echo "::error::tile.sh.minisig is missing: run ./release.sh"; exit 1; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
+          minisign -V -P "$key" -m tile.sh -x tile.sh.minisig || {
+            echo "::error::tile.sh.minisig doesn't match tile.sh. Installed machines will refuse this update until you run ./release.sh"
+            exit 1
+          }
+
+      - name: Remind to bump VERSION
+        if: github.event_name == 'push'
+        run: |
+          git rev-parse -q --verify HEAD^ >/dev/null || exit 0
+          if ! git diff --quiet HEAD^ HEAD -- tile.sh; then
+            old=$(git show HEAD^:tile.sh 2>/dev/null | sed -n 's/^VERSION="\(.*\)"$/\1/p')
+            new=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' tile.sh)
+            if [ "$old" = "$new" ]; then
+              echo "::warning::tile.sh changed but VERSION is still $new: installed machines won't pick this up with tile-update (fresh installs will)."
+            else
+              echo "VERSION $old -> $new: machines will update on their next tile-update."
+            fi
+          fi
