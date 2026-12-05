@@ -2,7 +2,7 @@
 
 An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch ISO, run one script, answer a few questions, and you get an encrypted system with a themed tiling desktop.
 
-It's mostly tailored to my own machines, but it's easy to adapt: everything lives in one file, with the settings, packages and themes at the top.
+It's mostly tailored to my own machines, but it's easy to adapt. Everything lives in one bash file: the installer, the updater, every config file, all ten themes and the wallpaper generator.
 
 ```bash
 curl -LO https://arch.stromen.se/tile.sh
@@ -22,14 +22,80 @@ bash tile.sh
 
 ## What you get
 
-- **Encrypted disk**: LUKS2 with Btrfs subvolumes and compressed RAM swap (zram)
-- **Snapshots** (optional): snapper takes one before and after every package update
-- **Desktop**: Hyprland, Waybar, fuzzel, mako, hyprlock and hypridle
-- **Login screen**: greetd with tuigreet
-- **10 themes**: five colour families, each in a dark and a light version
+- **Disk**: LUKS2 encryption, Btrfs with zstd compression, zram swap
+- **Snapshots** (optional): snapper + snap-pac, one before and after every pacman transaction
+- **Boot**: systemd-boot with a systemd-based initramfs that asks for the disk passphrase
+- **Desktop**: Hyprland (Lua config), Waybar, fuzzel, mako, hyprlock, hypridle
+- **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
+- **10 themes**: five colour families in dark and light, switched live with one key
 - **Apps**: Firefox, Thunar and kitty, plus Discord, Signal, Spotify, VSCodium, VLC, Steam, Bitwarden and Mission Center from Flathub
-- **Security basics**: firewall on (incoming blocked), root account locked, sudo for your user
-- **Updates**: one command, `tile-update`, for the system, apps and Tile itself
+- **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
+- **Updates**: `tile-update` updates the system, the apps and Tile itself
+
+## How it works
+
+### One file
+
+`tile.sh` is the whole project. The config files (Hyprland, Waybar, kitty, mako, hypridle and the rest) are written out from heredocs inside the script, so there's nothing else to download. The same file can run in three modes:
+
+| Command | What it does |
+|---|---|
+| `bash tile.sh` | Installs Arch from the live ISO (as root) |
+| `bash tile.sh --update` | Updates an installed machine (what `tile-update` runs) |
+| `bash tile.sh --render DIR` | Writes all of Tile's files for this machine into `DIR`, without touching the system |
+
+The installer and the updater generate configs with the same code, so they can never drift apart.
+
+### Hardware detection
+
+The script reads the CPU maker from `/proc/cpuinfo`, the graphics from `lspci` (VGA, 3D and display controllers), and checks `/sys/class/power_supply/BAT*` to tell a laptop from a desktop. From that it picks one of the profiles below, which decides the microcode, GPU drivers, kernel parameters and initramfs hooks. For example, the NVIDIA profile adds `nvidia_drm.modeset=1` and drops the `kms` hook.
+
+| Profile | Hardware | Extras |
+|---|---|---|
+| Laptop | Intel CPU and graphics | power-profiles-daemon, battery in Waybar |
+| Desktop | AMD CPU and graphics | Lutris, Heroic, Windows added to the boot menu if found |
+| Gaming laptop | Intel + NVIDIA | `nvidia-open`, `prime-run`, suspend/resume services, Lutris, Heroic |
+| Other | Anything else | Asks about CPU, graphics, form factor and gaming, with the detected answers pre-selected |
+
+The answers are saved in `/etc/tile/machine.env`, so `tile-update` can later regenerate exactly the same setup.
+
+### Disk layout
+
+| Partition | Size | Contents |
+|---|---|---|
+| 1 | 1 GiB | FAT32 EFI system partition, mounted at `/boot` |
+| 2 | rest of the disk | LUKS2 → Btrfs |
+
+| Btrfs subvolume | Mounted at |
+|---|---|
+| `@` | `/` |
+| `@home` | `/home` |
+| `@log` | `/var/log` |
+| `@pkg` | `/var/cache/pacman/pkg` |
+| `@snapshots` | `/.snapshots` (only if snapshots are enabled) |
+
+All subvolumes are mounted with `noatime,compress=zstd`. Swap is zram, sized at half the RAM up to 8 GiB, so nothing is swapped to disk. TRIM is passed through the encryption (`fstrim.timer`), which keeps SSDs fast. The trade-off is that someone reading the raw disk can see which blocks are free.
+
+### Themes and wallpapers
+
+Every theme is a single row in `THEME_TABLE` at the top of the script: 14 colours per theme. From that one row the installer generates the Waybar stylesheet, kitty colours, fuzzel and mako configs, a lock-screen config, and a small `.theme` file. When you switch themes, `tile-theme` re-points a few symlinks, sets the GTK theme and icon set, and applies the window border colours live with `hyprctl eval`.
+
+The wallpapers aren't image files in the repo. They're drawn during the install by a small Python script embedded in `tile.sh`. It needs no image libraries: it computes a 1920×1080 gradient with soft colour glows and a faint dot grid pixel by pixel, then encodes the PNG itself with `zlib`. Adding a theme is one new row in `THEME_TABLE`, and optionally a matching wallpaper entry.
+
+### tile-update
+
+`/usr/local/bin/tile-update` is a small launcher. It downloads the published `tile.sh` over HTTPS and checks it before running anything: the file needs the right first line, the `TILE_SCRIPT="tile"` marker, a valid `VERSION` and no bash syntax errors. If any check fails, or the site can't be reached, it falls back to the copy already installed and only updates packages. Because the update logic ships inside `tile.sh`, the newest version of the updater always does the work.
+
+A run goes like this:
+
+1. Shows new [Arch news](https://archlinux.org/news/) since the last update.
+2. Runs `pacman -Syu`, then updates Flatpak apps.
+3. If the published `VERSION` is higher than the installed one, it generates the new Tile files into a temporary folder and compares them with what's installed.
+4. Shows a plan, and only continues once you confirm it.
+5. Replaces system files one at a time (each fully written before being swapped in), backing up the old ones to `/var/lib/tile/backups`.
+6. Updates your configs in `~/.config`. Tile stores a SHA-256 hash of every config it installed. If a file's hash no longer matches, you've edited it, so your version is kept and Tile's goes next to it as `.tile-new`.
+7. Installs packages, apps and services that the new version adds. It never removes anything.
+8. Reloads Hyprland, Waybar and mako.
 
 ## Requirements
 
@@ -47,18 +113,9 @@ curl -LO https://arch.stromen.se/tile.sh
 bash tile.sh                           # FAST=1 bash tile.sh skips the animations
 ```
 
-The script detects your hardware, asks for a drive, a username, a hostname and two passwords (disk encryption and login), shows the full plan, and only starts after you type `ERASE`.
+The script detects your hardware, asks for a drive, a username, a hostname and two passwords (disk encryption and login), shows the full plan, and only starts after you type `ERASE`. Passwords go to `cryptsetup` and `chpasswd` through stdin, so they never appear in the process list or the log.
 
 Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
-
-### Hardware profiles
-
-| Profile | Hardware | Extras |
-|---|---|---|
-| Laptop | Intel CPU and graphics | Power profiles, battery in the top bar |
-| Desktop | AMD CPU and graphics | Lutris, Heroic, Windows in the boot menu if found |
-| Gaming laptop | Intel + NVIDIA | NVIDIA driver, `prime-run`, Lutris, Heroic |
-| Other | Anything else | Asks about your CPU, graphics and form factor, and picks the drivers |
 
 ## Updating
 
@@ -66,16 +123,13 @@ Don't pipe it into bash (`curl … | bash`). The installer asks questions, and t
 tile-update
 ```
 
-This shows any new Arch news, updates packages and Flatpak apps, and then updates Tile if a newer version has been published. You see a plan before anything changes.
-
-If you edited one of Tile's configs, your version is kept. Tile's new version is saved next to it as `.tile-new`, so you can compare the two.
-
 | Option | What it does |
 |---|---|
 | `--check` | Show what would change, without changing anything |
 | `--system` | Packages and Flatpak only |
 | `--tile` | Tile only |
 | `--replace` | Use Tile's version of configs you edited (yours are backed up) |
+| `--force` | Re-apply Tile even if the version hasn't changed |
 | `--reconfigure` | Answer the hardware questions again |
 
 Machines installed before v3.1 need this once to get `tile-update`:
@@ -102,20 +156,17 @@ curl -fsSL https://arch.stromen.se/tile.sh -o /tmp/tile.sh && bash /tmp/tile.sh 
 | `Print` | Screenshot of an area |
 | `Super + F1` | All shortcuts |
 
-## Themes
-
-Tokyo Night, Matcha Pastel, Sunset Ember, Nordic Frost and Rose Quartz, each in dark and light. A theme changes the top bar, terminal, launcher, notifications, lock screen, window borders, wallpaper and GTK apps all at once.
-
-From a terminal: `tile-theme nordic-light`, or `tile-theme` on its own for the menu.
+From a terminal you can also run `tile-theme nordic-light`, or `tile-theme` on its own for the menu.
 
 ## Customising
 
-Everything lives in one file, `tile.sh`. The settings at the top cover the timezone, keyboard layout, locale, package lists, Flatpak apps and the theme colours.
+The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, Flatpak apps and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
 
-To publish a change, bump `VERSION` at the top of `tile.sh` and push it. Installed machines pick it up on their next `tile-update`. If you push without bumping the version, only fresh installs get the change.
+To publish a change, bump `VERSION` at the top of `tile.sh` and push it. Installed machines pick it up on their next `tile-update`. If you push without bumping the version, only fresh installs get the change. A GitHub Actions check runs `bash -n` and ShellCheck on every push, and warns when `tile.sh` changed but `VERSION` didn't.
 
 ## Notes
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
+- **Trust**: `tile-update` runs whatever `tile.sh` is published, with your sudo rights, and the file isn't signed yet. Keep the GitHub account and the domain well protected.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
