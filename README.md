@@ -1,15 +1,24 @@
 # Tile
 
-An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch ISO, run one script, answer a few questions, and you get an encrypted system with a themed tiling desktop. Mostly tailored for my own systems, however, please note it's very easy to modify the installer for your needs. 
+An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch ISO, run one script, answer a few questions, and you get an encrypted system with a themed tiling desktop.
+
+It's mostly tailored to my own machines, but it's easy to adapt: everything lives in one file, with the settings, packages and themes at the top.
 
 ```bash
 curl -LO https://arch.stromen.se/tile.sh
 bash tile.sh
 ```
 
+`arch.stromen.se` is just this repository served through GitHub Pages on my own domain, so the link is shorter and easier to type on the Arch ISO. If you'd rather download straight from GitHub, this is the same file:
+
+```bash
+curl -LO https://raw.githubusercontent.com/samsec02/tile/main/tile.sh
+bash tile.sh
+```
+
 > [!WARNING]
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
-> Tile is only a hobby project - instabilities may occur. 
+> This is a hobby project, so expect the occasional rough edge.
 
 ## What you get
 
