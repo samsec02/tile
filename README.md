@@ -141,6 +141,8 @@ Arch's own kernel (`linux`) is always installed. `tile-kernel cachyos` adds `lin
 
 ### `tile-theme`: change the theme
 
+All ten themes are shown under [Theme screenshots](#theme-screenshots).
+
 ```bash
 tile-theme                # menu (same as Super + T)
 tile-theme toggle         # dark <-> light (same as Super + Shift + T)
@@ -203,6 +205,8 @@ Don't pipe it into bash (`curl … | bash`). The installer asks questions, and t
 After the reboot, unlock the disk and log in. A small **Welcome to Tile** window opens on the first login, once per user.
 
 The Flathub apps are normally installed during the install. If that step fails, or on NVIDIA machines, they're installed on first boot by `flatpak-firstboot.service` instead. The welcome window lists every chosen app with its status, shows overall progress, and refreshes every few seconds. When every app is in place it reports the installation as complete and sends a desktop notification. If the apps were already installed, it says so right away. The window also lists the essential shortcuts and commands, and links to this README.
+
+![The welcome window after the apps are installed](screenshots/welcome.png)
 
 Closing the window doesn't stop anything; the installs keep running in the background. To follow them in a terminal, run `journalctl -fu flatpak-firstboot`. To open the page again, run `tile-welcome --page`.
 
@@ -355,3 +359,15 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
+
+## Theme screenshots
+
+Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
+
+| Theme | Dark | Light |
+|---|---|---|
+| Tokyo Night | ![Tokyo Night, dark](screenshots/2026-12-06_17-42-17.png) | ![Tokyo Night, light](screenshots/2026-12-06_17-42-23.png) |
+| Matcha Pastel | ![Matcha Pastel, dark](screenshots/2026-12-06_17-42-32.png) | ![Matcha Pastel, light](screenshots/2026-12-06_17-42-42.png) |
+| Sunset Ember | ![Sunset Ember, dark](screenshots/2026-12-06_17-42-51.png) | ![Sunset Ember, light](screenshots/2026-12-06_17-42-58.png) |
+| Nordic Frost | ![Nordic Frost, dark](screenshots/2026-12-06_17-43-10.png) | ![Nordic Frost, light](screenshots/2026-12-06_17-43-17.png) |
+| Rose Quartz | ![Rose Quartz, dark](screenshots/2026-12-06_17-43-26.png) | ![Rose Quartz, light](screenshots/2026-12-06_17-43-34.png) |
