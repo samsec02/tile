@@ -24,6 +24,18 @@ bash tile.sh
 
 ![The Tile desktop: Hyprland with Waybar and the Tokyo Night theme](screenshots/homescreen.png)
 
+## Theme screenshots
+
+Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
+
+| Theme | Dark | Light |
+|---|---|---|
+| Tokyo Night | ![Tokyo Night, dark](screenshots/2026-12-06_17-42-17.png) | ![Tokyo Night, light](screenshots/2026-12-06_17-42-23.png) |
+| Matcha Pastel | ![Matcha Pastel, dark](screenshots/2026-12-06_17-42-32.png) | ![Matcha Pastel, light](screenshots/2026-12-06_17-42-42.png) |
+| Sunset Ember | ![Sunset Ember, dark](screenshots/2026-12-06_17-42-51.png) | ![Sunset Ember, light](screenshots/2026-12-06_17-42-58.png) |
+| Nordic Frost | ![Nordic Frost, dark](screenshots/2026-12-06_17-43-10.png) | ![Nordic Frost, light](screenshots/2026-12-06_17-43-17.png) |
+| Rose Quartz | ![Rose Quartz, dark](screenshots/2026-12-06_17-43-26.png) | ![Rose Quartz, light](screenshots/2026-12-06_17-43-34.png) |
+
 ## What you get
 
 - **Disk**: LUKS2 encryption, Btrfs with zstd compression, zram swap
@@ -359,15 +371,3 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
-
-## Theme screenshots
-
-Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
-
-| Theme | Dark | Light |
-|---|---|---|
-| Tokyo Night | ![Tokyo Night, dark](screenshots/2026-12-06_17-42-17.png) | ![Tokyo Night, light](screenshots/2026-12-06_17-42-23.png) |
-| Matcha Pastel | ![Matcha Pastel, dark](screenshots/2026-12-06_17-42-32.png) | ![Matcha Pastel, light](screenshots/2026-12-06_17-42-42.png) |
-| Sunset Ember | ![Sunset Ember, dark](screenshots/2026-12-06_17-42-51.png) | ![Sunset Ember, light](screenshots/2026-12-06_17-42-58.png) |
-| Nordic Frost | ![Nordic Frost, dark](screenshots/2026-12-06_17-43-10.png) | ![Nordic Frost, light](screenshots/2026-12-06_17-43-17.png) |
-| Rose Quartz | ![Rose Quartz, dark](screenshots/2026-12-06_17-43-26.png) | ![Rose Quartz, light](screenshots/2026-12-06_17-43-34.png) |
