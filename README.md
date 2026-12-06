@@ -22,6 +22,8 @@ bash tile.sh
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
 > This is a hobby project, so expect the occasional rough edge.
 
+![The Tile desktop: Hyprland with Waybar and the Tokyo Night theme](screenshots/homescreen.png)
+
 ## What you get
 
 - **Disk**: LUKS2 encryption, Btrfs with zstd compression, zram swap
@@ -72,7 +74,9 @@ tile-apps          # checklist: ticked = installed
 tile-apps --list   # show the catalog and what's installed
 ```
 
-Tick or untick apps by number and press Enter. Tile shows what it will install and remove, and asks before doing it. Removed apps keep their settings in `~/.var/app/<app id>`.
+Tick or untick apps by number and press Enter. Tile shows what it will install and remove, and asks before doing it. Removed apps keep their settings in `~/.var/app/<app id>`. The installer shows the same checklist.
+
+![The app checklist](screenshots/app-selector.png)
 
 | Category | Apps |
 |---|---|
@@ -101,6 +105,8 @@ tile-dns --status     # show what's in use
 | AdGuard DNS | Blocks ads and trackers |
 | Quad9 | Blocks known malware domains; Swiss non-profit |
 | Off | Uses the network's own DNS, unencrypted |
+
+![Choosing a DNS service in the installer](screenshots/DNS.png)
 
 Wi-Fi with a login page (hotels, trains, cafés) often blocks encrypted DNS. Run `tile-dns off`, log in, then switch back.
 
@@ -174,6 +180,8 @@ curl -LO https://arch.stromen.se/tile.sh
 bash tile.sh                           # FAST=1 bash tile.sh skips the animations
 ```
 
+![The installer starting: hardware scan and boot checks](screenshots/first-run.png)
+
 The installer detects your hardware, then asks for:
 
 - a drive
@@ -185,6 +193,8 @@ The installer detects your hardware, then asks for:
 - two passwords: disk encryption and login
 
 It shows the full plan and only starts after you type `ERASE`. Passwords go to `cryptsetup` and `chpasswd` through stdin, so they never appear in the process list or the log.
+
+![A finished install, ready to reboot](screenshots/post-reboot.png)
 
 Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
 
@@ -243,6 +253,10 @@ The script reads the CPU maker from `/proc/cpuinfo`, the graphics from `lspci` (
 | Gaming laptop | Intel + NVIDIA | `nvidia-open`, `prime-run`, suspend/resume services, gaming apps pre-ticked |
 | Other | Anything else | Asks about CPU, graphics and form factor, with the detected answers pre-selected |
 
+On hardware that doesn't match a profile, the installer asks instead, with the detected answers pre-selected:
+
+![The hardware questions of the Other profile](screenshots/more-info.png)
+
 The answers, the chosen apps and the DNS service are saved in `/etc/tile/machine.env`, so `tile-update` can later regenerate exactly the same setup.
 
 ### Disk layout
@@ -271,6 +285,8 @@ The catalog is `APP_TABLE` at the top of the script: one row per app, with its F
 ### Kernel choice
 
 The [CachyOS](https://cachyos.org/) kernel is built for low latency: full preemption, a 1000 Hz timer, and compiler optimisations (LTO, profile-guided). On a desktop this mostly shows as smoother frame times when other things run in the background.
+
+![The kernel question in the installer](screenshots/kernel-selector.png)
 
 It comes from CachyOS's own package repository. Tile adds only what's needed for the kernel:
 
