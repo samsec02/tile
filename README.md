@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/tile_logo.svg" width="120" alt="Tile logo">
+  <img src="screenshots/tile-logo.svg" width="120" alt="Tile logo">
 </p>
 
 # Tile
