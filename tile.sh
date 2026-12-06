@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.4"
+VERSION="3.5"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -80,21 +80,38 @@ COMMON_SERVICES=(NetworkManager systemd-resolved greetd bluetooth ufw fstrim.tim
 APP_TABLE=(
   "com.discordapp.Discord|Discord|Chat|on"
   "org.signal.Signal|Signal|Chat|on"
+  "org.telegram.desktop|Telegram|Chat|off"
   "com.spotify.Client|Spotify|Media|on"
   "org.videolan.VLC|VLC|Media|on"
+  "org.gimp.GIMP|GIMP|Creative|off"
+  "org.inkscape.Inkscape|Inkscape|Creative|off"
+  "com.obsproject.Studio|OBS Studio|Creative|off"
+  "org.kde.kdenlive|Kdenlive|Creative|off"
   "org.libreoffice.LibreOffice|LibreOffice|Office|on"
   "org.gnome.Calendar|Calendar|Office|on"
+  "org.mozilla.thunderbird|Thunderbird|Office|off"
+  "md.obsidian.Obsidian|Obsidian|Office|off"
   "org.zotero.Zotero|Zotero|Office|off"
+  "org.gnome.Calculator|Calculator|Utilities|on"
+  "org.gnome.Loupe|Image Viewer|Utilities|on"
+  "org.gnome.Papers|PDF Viewer|Utilities|off"
+  "org.localsend.localsend_app|LocalSend|Utilities|off"
   "com.vscodium.codium|VSCodium|Development|on"
   "com.visualstudio.code|VS Code|Development|off"
   "com.jeffser.Alpaca|Alpaca|AI|off"
   "com.bitwarden.desktop|Bitwarden|Security|on"
+  "org.keepassxc.KeePassXC|KeePassXC|Security|off"
+  "com.github.tchx84.Flatseal|Flatseal|Security|on"
+  "org.torproject.torbrowser-launcher|Tor Browser|Security|off"
   "io.missioncenter.MissionCenter|Mission Center|System|on"
   "org.remmina.Remmina|Remmina|System|off"
   "it.mijorus.gearlever|Gear Lever|System|off"
   "com.valvesoftware.Steam|Steam|Gaming|gaming"
   "net.lutris.Lutris|Lutris|Gaming|gaming"
   "com.heroicgameslauncher.hgl|Heroic|Gaming|gaming"
+  "net.davidotek.pupgui2|ProtonUp-Qt|Gaming|gaming"
+  "com.usebottles.bottles|Bottles|Gaming|off"
+  "org.prismlauncher.PrismLauncher|Prism Launcher|Gaming|off"
 )
 FLATHUB="https://dl.flathub.org/repo/flathub.flatpakrepo"
 
@@ -396,6 +413,24 @@ _run() {
 }
 run() { _run hard "$@"; }
 try() { _run soft "$@"; }
+
+# retry <attempts> <command...>
+# Runs a command again after a failure, with a growing pause (5 s, 10 s, ...).
+# Mirrors and Flathub sometimes drop a connection or time out mid-download, and
+# a second attempt usually goes through. A real error fails every attempt.
+retry() {
+  local _tries="$1" _i _rc=0 _msg; shift
+  for ((_i = 1; _i <= _tries; _i++)); do
+    "$@" && return 0
+    _rc=$?
+    if (( _i < _tries )); then
+      _msg="Attempt $_i of $_tries failed (exit $_rc), retrying in $(( _i * 5 )) s"
+      if [[ -t 1 ]]; then warn "$_msg"; else echo "$_msg"; fi
+      sleep $(( _i * 5 ))
+    fi
+  done
+  return "$_rc"
+}
 
 on_err() {
   cursor_on
@@ -851,19 +886,21 @@ do_btrfs() {
 
 do_keyring() {
   sed -Ei 's/^#?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
-  pacman -Sy --noconfirm archlinux-keyring
+  retry 3 pacman -Sy --noconfirm archlinux-keyring
 }
 
 do_pacstrap() {
   mkdir -p /mnt/etc
   printf 'KEYMAP=%s\nXKBLAYOUT=%s\n' "$KEYMAP" "$XKB_LAYOUT" > /mnt/etc/vconsole.conf
-  pacstrap -K /mnt "${PKGS[@]}"
+  # A second run picks up where the first stopped: packages already in the
+  # cache are not downloaded again.
+  retry 3 pacstrap -K /mnt "${PKGS[@]}"
 }
 
 do_extras() {
   local p failed=0
   for p in "${EXTRA_PKGS[@]}"; do
-    arch-chroot /mnt pacman -S --needed --noconfirm "$p" || { echo "SKIPPED: $p"; failed=1; }
+    retry 2 arch-chroot /mnt pacman -S --needed --noconfirm "$p" || { echo "SKIPPED: $p"; failed=1; }
   done
   return "$failed"
 }
@@ -1408,6 +1445,248 @@ if pgrep -f blueman-applet >/dev/null; then
 fi
 notify-send -t 2000 "Tile theme" "$LABEL"
 EOF
+  cat > "$ROOT/usr/local/bin/tile-update-check" <<'EOF'
+#!/bin/bash
+# tile-update-check — counts what tile-update would bring in: Arch packages,
+# Flatpak apps and a newer Tile release. It installs nothing.
+#   tile-update-check           readable summary
+#   tile-update-check --waybar  JSON for the Waybar badge (hidden when nothing waits)
+#   tile-update-check --raw     "<packages> <flatpaks> <new tile version or ->"
+# Packages are counted with checkupdates, which syncs a private copy of the
+# package database, so pacman's own database is never touched. The Tile
+# version is read from the first 4 KiB of the published tile.sh. That is only
+# a hint; tile-update verifies the signature before running a new release.
+URL="@UPDATE_URL@"
+LOCAL="/usr/local/share/tile/tile.sh"
+mode="${1:-}"
+
+if [[ "$mode" == "--waybar" ]]; then
+  # Waybar starts this right at login, often before the network is up.
+  nm-online -q -t 60 >/dev/null 2>&1 || { echo '{"text": ""}'; exit 0; }
+fi
+
+pkgs=0; flats=0; tile_new=""
+if command -v checkupdates >/dev/null; then
+  pkgs=$(checkupdates 2>/dev/null | grep -c .)
+fi
+if command -v flatpak >/dev/null; then
+  flats=$( { flatpak remote-ls --updates --system --columns=application 2>/dev/null
+             flatpak remote-ls --updates --user --columns=application 2>/dev/null; } | grep -c .)
+fi
+have=$(grep -m1 -oP '^VERSION="\K[0-9.]+(?="$)' "$LOCAL" 2>/dev/null)
+pub=$(curl -fsL --proto '=https' --tlsv1.2 --max-time 15 -r 0-4095 "$URL" 2>/dev/null |
+      grep -m1 -oP '^VERSION="\K[0-9]+(\.[0-9]+)*(?="$)')
+if [[ -n "$have" && -n "$pub" && "$pub" != "$have" ]] &&
+   [[ "$(printf '%s\n%s\n' "$have" "$pub" | sort -V | tail -n 1)" == "$pub" ]]; then
+  tile_new="$pub"
+fi
+
+case "$mode" in
+  --raw)
+    echo "$pkgs $flats ${tile_new:--}"
+    ;;
+  --waybar)
+    total=$(( pkgs + flats ))
+    text=""; tip=""; class="pending"
+    (( total > 0 )) && text="$total"
+    (( pkgs > 0 ))  && tip+="$pkgs package update(s)\\n"
+    (( flats > 0 )) && tip+="$flats Flatpak update(s)\\n"
+    if [[ -n "$tile_new" ]]; then
+      text+="${text:+ · }Tile $tile_new"; class="tile"
+      tip+="Tile $tile_new is out (installed: $have)\\n"
+    fi
+    if [[ -z "$text" ]]; then echo '{"text": ""}'; exit 0; fi
+    tip+="\\nLeft-click: run tile-update\\nRight-click: check again"
+    printf '{"text": "󰚰 %s", "tooltip": "%s", "class": "%s"}\n' "$text" "$tip" "$class"
+    ;;
+  *)
+    echo "Packages : $pkgs update(s)"
+    echo "Flatpak  : $flats update(s)"
+    if [[ -n "$tile_new" ]]; then echo "Tile     : $tile_new is out (installed: $have)"
+    else echo "Tile     : ${have:-?} (up to date)"; fi
+    ;;
+esac
+EOF
+  sed -i "s|@UPDATE_URL@|$UPDATE_URL|" "$ROOT/usr/local/bin/tile-update-check"
+
+  cat > "$ROOT/usr/local/bin/tile-doctor" <<'EOF'
+#!/bin/bash
+# tile-doctor — a read-only health check of a Tile install. It changes
+# nothing; each warning is followed by the command that usually fixes it.
+# Exit code: 0 when nothing failed, 1 otherwise.
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "usage: tile-doctor   (no options; checks the system and changes nothing)"
+  exit 0
+fi
+
+C0=$'\e[0m'; DIM=$'\e[2m'; CY=$'\e[1;36m'; MG=$'\e[1;35m'
+GR=$'\e[1;32m'; YL=$'\e[1;33m'; RD=$'\e[1;31m'
+[[ -t 1 ]] || { C0=""; DIM=""; CY=""; MG=""; GR=""; YL=""; RD=""; }
+WARNS=0; FAILS=0
+tag()  { printf '  %s[%s%s%s]%s %s\n' "$DIM" "$1" "$2" "$DIM" "$C0" "$3"; }
+hint() { if [[ -n "${1:-}" ]]; then printf '           %s-> %s%s\n' "$DIM" "$1" "$C0"; fi; }
+ok()   { tag "$GR" "  OK  " "$1"; }
+info() { tag "$CY" " INFO " "$1"; hint "${2:-}"; }
+warn() { tag "$YL" " WARN " "$1"; hint "${2:-}"; WARNS=$(( WARNS + 1 )); }
+bad()  { tag "$RD" " FAIL " "$1"; hint "${2:-}"; FAILS=$(( FAILS + 1 )); }
+section() { printf '\n  %s%s%s\n' "$MG" "$1" "$C0"; }
+pct() { df -P "$1" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
+
+ENV=/etc/tile/machine.env
+LIB=/var/lib/tile
+SHARE=/usr/local/share/tile
+ONLINE="no"; nm-online -q -t 5 >/dev/null 2>&1 && ONLINE="yes"
+
+printf '\n   %sTILE DOCTOR%s  %s%s%s\n' "$CY" "$C0" "$DIM" "$(uname -n)" "$C0"
+
+# ---------------------------------------------------------------- Tile ------
+section "TILE"
+ver=$(grep -m1 -oP '^VERSION="\K[0-9.]+' "$SHARE/tile.sh" 2>/dev/null)
+if [[ -n "$ver" ]]; then ok "Tile $ver installed"; else bad "Tile's own copy is missing ($SHARE/tile.sh)" "tile-update --force"; fi
+if [[ -f "$ENV" ]]; then
+  label=$(grep -m1 '^MACHINE_LABEL=' "$ENV" | cut -d= -f2- | tr -d "\\\\'\"")
+  ok "Profile: ${label:-unknown}"
+else
+  bad "No machine profile ($ENV)" "tile-update --reconfigure"
+fi
+if command -v minisign >/dev/null && [[ -s "$SHARE/minisign.pub" ]]; then
+  ok "Signed updates: minisign and the release key are in place"
+else
+  warn "Updates can't be verified (minisign or the release key is missing)" "sudo pacman -S minisign"
+fi
+
+# ---------------------------------------------------------------- System ----
+section "SYSTEM"
+mapfile -t failed < <(systemctl --failed --plain --no-legend --no-pager 2>/dev/null | awk '{ print $1 }')
+if (( ${#failed[@]} == 0 )); then ok "No failed system services"
+else bad "Failed services: ${failed[*]}" "systemctl status ${failed[0]}"; fi
+mapfile -t ufailed < <(systemctl --user --failed --plain --no-legend --no-pager 2>/dev/null | awk '{ print $1 }')
+if (( ${#ufailed[@]} > 0 )); then warn "Failed user services: ${ufailed[*]}" "systemctl --user status ${ufailed[0]}"; fi
+if [[ -f "$LIB/services" ]]; then
+  off=()
+  while read -r s; do
+    [[ -n "$s" ]] || continue
+    systemctl is-enabled --quiet "$s" 2>/dev/null || off+=("$s")
+  done < "$LIB/services"
+  if (( ${#off[@]} == 0 )); then ok "All of Tile's services are enabled"
+  else warn "Not enabled: ${off[*]}" "sudo systemctl enable --now ${off[0]}"; fi
+fi
+if [[ -d "/usr/lib/modules/$(uname -r)" ]]; then ok "Running the installed kernel ($(uname -r))"
+else warn "The kernel was updated; the new one runs after a reboot" "reboot"; fi
+if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]; then ok "Clock is synchronised"
+else warn "Clock isn't synchronised (TLS and updates can fail)" "sudo systemctl restart systemd-timesyncd"; fi
+for m in / /boot; do
+  p=$(pct "$m"); [[ -n "$p" ]] || continue
+  if   (( p >= 95 )); then bad "$m is ${p}% full" "sudo paccache -rk1   (and check: du -sh ~/* | sort -h)"
+  elif (( p >= 85 )); then warn "$m is ${p}% full" "sudo paccache -rk1"
+  else ok "$m is ${p}% full"; fi
+done
+errs=$(journalctl -b -p err -q --no-pager 2>/dev/null | grep -c .)
+if (( errs > 0 )); then info "$errs error line(s) in the journal since boot (often harmless)" "journalctl -b -p err"; fi
+
+# ---------------------------------------------------------------- Packages --
+section "PACKAGES"
+if [[ -e /var/lib/pacman/db.lck ]] && ! pgrep -x pacman >/dev/null; then
+  bad "pacman's lock file is left over, so pacman refuses to run" "sudo rm /var/lib/pacman/db.lck"
+else
+  ok "pacman isn't locked"
+fi
+if [[ "$ONLINE" == yes ]] && command -v tile-update-check >/dev/null; then
+  read -r up_p up_f up_t < <(tile-update-check --raw)
+  if (( up_p + up_f == 0 )) && [[ "$up_t" == "-" ]]; then
+    ok "Everything is up to date"
+  else
+    msg="Waiting: $up_p package(s), $up_f Flatpak(s)"
+    [[ "$up_t" != "-" ]] && msg+=", Tile $up_t"
+    info "$msg" "tile-update"
+  fi
+fi
+mapfile -t pacnew < <(pacdiff -o 2>/dev/null)
+if (( ${#pacnew[@]} > 0 )); then warn "${#pacnew[@]} .pacnew file(s) to merge" "sudo pacdiff"; else ok "No .pacnew files"; fi
+orphans=$(pacman -Qdtq 2>/dev/null | grep -c .)
+if (( orphans > 0 )); then info "$orphans orphaned package(s), no longer needed by anything" "pacman -Qdt   (remove: sudo pacman -Rns \$(pacman -Qdtq))"; fi
+
+# ---------------------------------------------------------------- Network ---
+section "NETWORK"
+if [[ "$ONLINE" == yes ]]; then ok "Online"; else bad "No network connection" "nmtui   (or the network icon in the bar)"; fi
+if [[ "$(readlink /etc/resolv.conf)" == *stub-resolv.conf ]]; then ok "DNS goes through systemd-resolved"
+else warn "/etc/resolv.conf doesn't point to systemd-resolved" "sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf"; fi
+dnsconf=/etc/systemd/resolved.conf.d/tile-dns.conf
+if [[ -f "$dnsconf" ]]; then
+  ok "Secure DNS: $(grep -m1 -oP '^# tile-dns: \K\S+' "$dnsconf") (DNS over TLS)"
+else
+  info "Secure DNS is off" "tile-dns"
+fi
+if [[ "$ONLINE" == yes ]]; then
+  if timeout 8 getent ahosts archlinux.org >/dev/null 2>&1; then ok "Name lookups work"
+  elif [[ -f "$dnsconf" ]]; then bad "Name lookups fail (a Wi-Fi login page can block encrypted DNS)" "tile-dns off, log in, then tile-dns again"
+  else bad "Name lookups fail" "resolvectl status"; fi
+fi
+if systemctl is-active --quiet ufw; then ok "Firewall (ufw) is active"; else bad "Firewall (ufw) isn't running" "sudo systemctl enable --now ufw"; fi
+
+# ---------------------------------------------------------------- Apps ------
+section "APPS"
+if [[ -s "$LIB/flatpaks" ]] && command -v flatpak >/dev/null; then
+  have_apps=$(flatpak list --app --system --columns=application 2>/dev/null)
+  missing=()
+  while read -r a; do
+    [[ -n "$a" ]] || continue
+    grep -qxF "$a" <<< "$have_apps" || missing+=("$a")
+  done < "$LIB/flatpaks"
+  if (( ${#missing[@]} == 0 )); then
+    ok "All $(grep -c . "$LIB/flatpaks") chosen apps are installed"
+  elif systemctl is-enabled --quiet flatpak-firstboot 2>/dev/null; then
+    info "First-boot app installs are still running (${#missing[@]} to go)" "tile-welcome --page"
+  else
+    warn "Chosen but not installed: ${missing[*]}" "tile-apps   (tick them again)"
+  fi
+else
+  info "No Flathub apps chosen" "tile-apps"
+fi
+
+# ---------------------------------------------------------------- Snapshots -
+section "SNAPSHOTS"
+if [[ -f /etc/snapper/configs/root ]]; then
+  n=$(snapper --csvout -c root list --columns number 2>/dev/null | tail -n +2 | grep -cv '^0$')
+  if (( n > 0 )); then ok "$n snapshot(s) of / (made before and after pacman runs)"
+  else warn "Snapshots are set up, but none exist yet" "sudo snapper -c root create -d manual"; fi
+else
+  info "Snapshots are off"
+fi
+
+# ---------------------------------------------------------------- Configs ---
+section "CONFIGS"
+mapfile -t tnew < <(find "${XDG_CONFIG_HOME:-$HOME/.config}" -name '*.tile-new' 2>/dev/null)
+if (( ${#tnew[@]} == 0 )); then
+  ok "No .tile-new files waiting"
+else
+  warn "${#tnew[@]} config(s) you edited have a newer Tile version waiting (.tile-new). Compare:"
+  for f in "${tnew[@]}"; do f="${f%.tile-new}"; printf '           %sdiff -u %s{,.tile-new}%s\n' "$DIM" "${f/#$HOME/\~}" "$C0"; done
+fi
+
+# ---------------------------------------------------------------- Battery ---
+for b in /sys/class/power_supply/BAT*; do
+  [[ -d "$b" ]] || continue
+  full=$(cat "$b/energy_full" 2>/dev/null || cat "$b/charge_full" 2>/dev/null)
+  design=$(cat "$b/energy_full_design" 2>/dev/null || cat "$b/charge_full_design" 2>/dev/null)
+  [[ -n "$full" && -n "$design" && "$design" -gt 0 ]] || continue
+  [[ -n "${shown_bat:-}" ]] || { section "BATTERY"; shown_bat=1; }
+  health=$(( full * 100 / design ))
+  if (( health >= 70 )); then ok "${b##*/}: ${health}% of its original capacity"
+  else info "${b##*/}: ${health}% of its original capacity (worn)"; fi
+done
+
+# ---------------------------------------------------------------- Summary ---
+echo
+if (( FAILS > 0 )); then
+  printf '  %s%d problem(s), %d warning(s).%s\n\n' "$RD" "$FAILS" "$WARNS" "$C0"; exit 1
+elif (( WARNS > 0 )); then
+  printf '  %sNo problems, %d warning(s).%s\n\n' "$YL" "$WARNS" "$C0"
+else
+  printf '  %sAll good :)%s\n\n' "$GR" "$C0"
+fi
+exit 0
+EOF
   chmod 755 $ROOT/usr/local/bin/tile-*
 
   cat > $ROOT/usr/local/share/tile/keybinds.txt <<'EOF'
@@ -1705,8 +1984,8 @@ EOF
   } > "$S/hypr/hypridle.conf"
 
   # ---- Top bar (Waybar with live network traffic) ----------------------------
-  local right='"tray", "pulseaudio", "network", "custom/theme", "custom/power"'
-  [[ "$IS_LAPTOP" == "yes" ]] && right='"tray", "power-profiles-daemon", "pulseaudio", "network", "battery", "custom/theme", "custom/power"'
+  local right='"custom/updates", "tray", "pulseaudio", "network", "custom/theme", "custom/power"'
+  [[ "$IS_LAPTOP" == "yes" ]] && right='"custom/updates", "tray", "power-profiles-daemon", "pulseaudio", "network", "battery", "custom/theme", "custom/power"'
   cat > "$S/waybar/config.jsonc" <<EOF
 {
     "layer": "top",
@@ -1769,6 +2048,14 @@ EOF
         }
     },
     "tray": { "spacing": 10, "icon-size": 16 },
+    "custom/updates": {
+        "exec": "tile-update-check --waybar",
+        "return-type": "json",
+        "interval": 3600,
+        "signal": 8,
+        "on-click": "kitty --class tile-update --hold tile-update",
+        "on-click-right": "pkill -RTMIN+8 -x waybar"
+    },
     "custom/theme": {
         "exec": "tile-theme icon",
         "interval": 2,
@@ -1834,7 +2121,7 @@ window#waybar {
 }
 
 #custom-launcher, #workspaces, #clock, #tray, #pulseaudio, #network,
-#battery, #power-profiles-daemon, #custom-theme, #custom-power {
+#battery, #power-profiles-daemon, #custom-updates, #custom-theme, #custom-power {
     background: alpha(#${bg}, 0.88);
     border: 1px solid alpha(#${accent}, 0.32);
     border-radius: 12px;
@@ -1869,6 +2156,8 @@ window#waybar {
 #power-profiles-daemon.balanced    { color: #${accent}; }
 #power-profiles-daemon.power-saver { color: #${green}; }
 #custom-theme { color: #${accent2}; }
+#custom-updates { color: #${yellow}; }
+#custom-updates.tile { color: #${accent}; }
 #custom-power { color: #${red}; }
 
 tooltip {
@@ -2173,7 +2462,7 @@ passwd -l root
 sed -Ei 's/^#?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
 sed -i 's/^#Color/Color/' /etc/pacman.conf
 sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' /etc/pacman.conf
-pacman -Sy --noconfirm
+for i in 1 2 3; do pacman -Sy --noconfirm && break; echo "Database sync failed, retrying"; sleep $(( i * 5 )); done
 
 # Firewall
 sed -i 's/^DEFAULT_INPUT_POLICY=.*/DEFAULT_INPUT_POLICY="DROP"/;
@@ -2202,9 +2491,10 @@ do_windows() {
 }
 
 do_flatpaks() {
-  arch-chroot /mnt flatpak remote-add --if-not-exists flathub "$FLATHUB" || return 1
+  retry 3 arch-chroot /mnt flatpak remote-add --if-not-exists flathub "$FLATHUB" || return 1
   (( ${#FLATPAKS[@]} > 0 )) || return 0
-  arch-chroot /mnt flatpak install -y --noninteractive --system flathub "${FLATPAKS[@]}"
+  # --or-update lets a second attempt skip the apps the first one finished.
+  retry 3 arch-chroot /mnt flatpak install -y --noninteractive --or-update --system flathub "${FLATPAKS[@]}"
 }
 
 do_finalize() {
@@ -2465,7 +2755,7 @@ update_flatpaks() {
     if [[ "$count" == 0 ]]; then ok "Flatpak apps are up to date"; else note "$count Flatpak update(s) available"; fi
     return 0
   fi
-  if sudo flatpak update -y --noninteractive --system; then ok "Flatpak apps updated"
+  if retry 2 sudo flatpak update -y --noninteractive --system; then ok "Flatpak apps updated"
   else warn "Flatpak update failed — try again later: flatpak update"; fi
   if [[ -n "$(flatpak list --user --app --columns=application 2>/dev/null || true)" ]]; then
     flatpak update -y --noninteractive --user || warn "Per-user Flatpak update failed"
@@ -2673,7 +2963,7 @@ tile_update() {
     local go="yes"
     [[ "$first_lists" == yes && "$ASSUME_YES" == no ]] && confirm go "Install the missing packages listed above?" n
     if [[ "$go" == yes ]]; then
-      if sudo pacman -S --needed --noconfirm "${add_pkgs[@]}"; then ok "Installed ${#add_pkgs[@]} package(s)"
+      if retry 3 sudo pacman -S --needed --noconfirm "${add_pkgs[@]}"; then ok "Installed ${#add_pkgs[@]} package(s)"
       else warn "Some packages couldn't be installed — see the output above"; fi
     fi
   fi
@@ -2681,7 +2971,7 @@ tile_update() {
     local go="yes"
     [[ "$first_lists" == yes && "$ASSUME_YES" == no ]] && confirm go "Install the missing apps listed above?" n
     if [[ "$go" == yes ]]; then
-      if sudo flatpak install -y --noninteractive --system flathub "${add_flat[@]}"; then ok "Installed ${#add_flat[@]} app(s)"
+      if retry 3 sudo flatpak install -y --noninteractive --or-update --system flathub "${add_flat[@]}"; then ok "Installed ${#add_flat[@]} app(s)"
       else warn "Some apps couldn't be installed — try again later"; fi
     fi
   fi
@@ -2737,6 +3027,7 @@ reload_desktop() {
   hyprctl reload >/dev/null 2>&1 || true        # also re-runs "tile-theme init"
   tile-theme init >/dev/null 2>&1 || true
   pkill -SIGUSR2 -x waybar 2>/dev/null || true
+  pkill -SIGUSR1 -x kitty 2>/dev/null || true   # open terminals re-read kitty.conf and the theme colours
   makoctl reload 2>/dev/null || true
   ok "Desktop reloaded"
 }
@@ -2808,6 +3099,8 @@ update_main() {
     printf '      diff -u ~/.config/%s{,.tile-new}\n' "${U_KEEP[@]}"
   fi
   echo
+  # Refresh the update badge in the bar
+  if [[ "$CHECK" == no ]]; then pkill -RTMIN+8 -x waybar 2>/dev/null || true; fi
 }
 
 # =============================================================================
@@ -2877,8 +3170,8 @@ apps_main() {
   sudo -v || die "sudo is needed to install or remove apps."
 
   if (( ${#add[@]} > 0 )); then
-    sudo flatpak remote-add --if-not-exists --system flathub "$FLATHUB"
-    if sudo flatpak install -y --noninteractive --system flathub "${add[@]}"; then ok "Installed: ${add_names[*]}"
+    retry 3 sudo flatpak remote-add --if-not-exists --system flathub "$FLATHUB"
+    if retry 3 sudo flatpak install -y --noninteractive --or-update --system flathub "${add[@]}"; then ok "Installed: ${add_names[*]}"
     else warn "Some apps couldn't be installed — check the output above."; fi
   fi
   if (( ${#remove[@]} > 0 )); then
