@@ -24,7 +24,7 @@ bash tile.sh
 
 ![The Tile desktop: Hyprland with Waybar and the Tokyo Night theme](screenshots/homescreen.png)
 
-## Themes
+## Theme screenshots
 
 Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
 
@@ -141,6 +141,15 @@ Checks the system and changes nothing. Each warning comes with the command that 
 
 It exits with 1 when it finds a problem, so it also works in scripts.
 
+### `tile-hardware`: system overview
+
+```bash
+tile-hardware        # or: tilefetch
+tilefetch --no-logo
+```
+
+A neofetch-style overview in the colours of the active theme: the Tile logo next to the OS, kernel (Arch or CachyOS), uptime, packages, desktop and theme, CPU, GPUs, memory and disk usage with meters, each display's resolution and refresh rate, the battery, DNS and the security setup. It only reads, and needs no root.
+
 ### `tile-kernel`: choose the kernel
 
 ```bash
@@ -189,7 +198,7 @@ These are mostly started by keyboard shortcuts, but you can run them from a term
 Boot the Arch ISO, then:
 
 ```bash
-loadkeys sv-latin1                     # optional: Swedish keyboard on the ISO
+loadkeys sv-latin1                     # optional: your keyboard layout for the commands below
 curl -LO https://arch.stromen.se/tile.sh
 bash tile.sh                           # FAST=1 bash tile.sh skips the animations
 ```
@@ -198,6 +207,7 @@ bash tile.sh                           # FAST=1 bash tile.sh skips the animation
 
 The installer detects your hardware, then asks for:
 
+- the keyboard layout (used right away, so names and passwords are typed with it) and the time zone. The time zone accepts a city name such as `tokyo` or `new york`
 - a drive
 - a username and a hostname
 - whether to set up snapshots
@@ -351,7 +361,7 @@ A run goes like this:
 
 ## Customising
 
-The settings at the top of `tile.sh` cover the timezone, keyboard layout, locale, package lists, `APP_TABLE`, `DNS_TABLE` and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
+The settings at the top of `tile.sh` cover the default time zone and keyboard layout (`KEYBOARD_TABLE` lists the layouts the installer offers), the locale, package lists, `APP_TABLE`, `DNS_TABLE` and `THEME_TABLE`. Hardware-specific packages are in `compose_profile`.
 
 ### How releases work
 
@@ -369,5 +379,6 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 - **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
 - **Zotero and VS Code** on Flathub are community repackages, not official builds. **Tor Browser** installs the Tor Project's launcher, which downloads and verifies Tor Browser on first start.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
+- **Displays** run at the highest refresh rate they offer (`mode = "highrr"` in `~/.config/hypr/hyprland.lua`). For an exact mode or position per screen, add an `hl.monitor({ output = "DP-1", mode = "2560x1440@165", ... })` rule there; `hyprctl monitors` lists the names and modes.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
