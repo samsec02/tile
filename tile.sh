@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.6"
+VERSION="3.6.1"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -1863,8 +1863,14 @@ PROBLEM=""
 kernel_ok() {   # kernel_ok <pkgbase>: bootable, and (with NVIDIA) the module matches nvidia-utils
   local kver want have
   PROBLEM=""
-  [[ -f "$BOOT/vmlinuz-$1" && -f "$BOOT/initramfs-$1.img" ]] || { PROBLEM="its kernel or initramfs is missing from $BOOT"; return 1; }
   kver=$(kver_of "$1") || { PROBLEM="its modules are missing"; return 1; }
+  if [[ -r "$BOOT" && -x "$BOOT" ]]; then
+    [[ -f "$BOOT/vmlinuz-$1" && -f "$BOOT/initramfs-$1.img" ]] || { PROBLEM="its kernel or initramfs is missing from $BOOT"; return 1; }
+  else
+    # /boot is often readable by root only (normal users run --check through
+    # tile-doctor): check the kernel image the package installs instead.
+    [[ -f "/usr/lib/modules/$kver/vmlinuz" ]] || { PROBLEM="its kernel image is missing"; return 1; }
+  fi
   if installed nvidia-utils; then
     want=$(pkgver nvidia-utils); want="${want#*:}"; want="${want%-*}"
     have=$(modinfo -k "$kver" -F version nvidia 2>/dev/null)
@@ -2004,7 +2010,7 @@ status() {
   done
   echo
   printf '  Preferred    : %s\n' "$(pref)"
-  printf '  Boot default : %s\n' "$(grep -m1 -oP '^default\s+\K\S+' "$LOADER" 2>/dev/null || echo "unknown (no access to $LOADER)")"
+  printf '  Boot default : %s\n' "$(grep -m1 -oP '^default\s+\K\S+' "$LOADER" 2>/dev/null || echo "only visible to root: sudo tile-kernel")"
   printf '  Repository   : %s\n' "$(repo_present && echo "[cachyos] added" || echo "not added")"
   echo
   printf '  %sChange it: tile-kernel cachyos | tile-kernel arch%s\n\n' "$DIM" "$C0"
