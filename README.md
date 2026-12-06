@@ -30,7 +30,7 @@ bash tile.sh
 - **Desktop**: Hyprland (Lua config), Waybar, fuzzel, mako, hyprlock, hypridle
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
-- **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 17 Flathub apps
+- **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 34 Flathub apps
 - **Welcome window**: opens on the first login and shows the app installs until they're done
 - **Secure DNS** (optional): encrypted DNS over TLS via Cloudflare, AdGuard DNS or Quad9
 - **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
@@ -60,6 +60,10 @@ Shows new [Arch news](https://archlinux.org/news/), updates packages and Flatpak
 
 If you edited one of Tile's configs and the new version changes it too, your file is kept and Tile's goes next to it as `.tile-new`. Compare them with `diff -u ~/.config/<file>{,.tile-new}`.
 
+When something is waiting, a badge shows up in the bar with the number of package and Flatpak updates, plus the version number when a new Tile release is out. It checks once an hour and after every `tile-update`. Left-click opens `tile-update` in a terminal; right-click checks again. `tile-update-check` prints the same counts in a terminal.
+
+Failed downloads are retried automatically, both here and in the installer, with a short pause between attempts.
+
 ### `tile-apps`: add or remove apps
 
 ```bash
@@ -71,14 +75,16 @@ Tick or untick apps by number and press Enter. Tile shows what it will install a
 
 | Category | Apps |
 |---|---|
-| Chat | Discord, Signal |
+| Chat | Discord, Signal, Telegram |
 | Media | Spotify, VLC |
-| Office | LibreOffice, Calendar, Zotero |
+| Creative | GIMP, Inkscape, OBS Studio, Kdenlive |
+| Office | LibreOffice, Calendar, Thunderbird, Obsidian, Zotero |
+| Utilities | Calculator, Image Viewer, PDF Viewer, LocalSend |
 | Development | VSCodium, VS Code |
 | AI | Alpaca |
-| Security | Bitwarden |
+| Security | Bitwarden, KeePassXC, Flatseal, Tor Browser |
 | System | Mission Center, Remmina, Gear Lever |
-| Gaming | Steam, Lutris, Heroic |
+| Gaming | Steam, Lutris, Heroic, ProtonUp-Qt, Bottles, Prism Launcher |
 
 ### `tile-dns`: encrypted DNS
 
@@ -96,6 +102,24 @@ tile-dns --status     # show what's in use
 | Off | Uses the network's own DNS, unencrypted |
 
 Wi-Fi with a login page (hotels, trains, cafés) often blocks encrypted DNS. Run `tile-dns off`, log in, then switch back.
+
+### `tile-doctor`: health check
+
+```bash
+tile-doctor
+```
+
+Checks the system and changes nothing. Each warning comes with the command that usually fixes it. It looks at:
+
+- failed services, and Tile's services that aren't enabled
+- disk space on `/` and `/boot`, clock sync, and a pending reboot after a kernel update
+- a left-over pacman lock, `.pacnew` files, orphaned packages and waiting updates
+- the network, DNS lookups, secure DNS and the firewall
+- chosen apps that aren't installed, and snapshots
+- configs with a `.tile-new` version waiting
+- battery wear, on laptops
+
+It exits with 1 when it finds a problem, so it also works in scripts.
 
 ### `tile-theme`: change the theme
 
@@ -119,6 +143,7 @@ These are mostly started by keyboard shortcuts, but you can run them from a term
 | `tile-powermenu` | Lock, log out, suspend, reboot or shut down | `Super + Esc` |
 | `tile-keybinds` | List of all shortcuts | `Super + F1` |
 | `tile-sysmon` | Opens Mission Center, if it's installed | `Ctrl + Shift + Esc` |
+| `tile-update-check` | Counts waiting updates (what the bar badge shows) | |
 | `tile-welcome --page` | The welcome window's page: app install progress and a link to this README | |
 
 ## Requirements
@@ -263,7 +288,7 @@ A run goes like this:
 5. Replaces system files one at a time (each fully written before being swapped in), backing up the old ones to `/var/lib/tile/backups`.
 6. Updates your configs in `~/.config`. Tile stores a SHA-256 hash of every config it installed. If a file's hash no longer matches, you've edited it, so your version is kept.
 7. Installs packages and services the new version needs. It never removes anything.
-8. Reloads Hyprland, Waybar and mako.
+8. Reloads Hyprland, Waybar, mako and open kitty windows.
 
 ## Customising
 
@@ -283,7 +308,7 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
 - **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
-- **Zotero and VS Code** on Flathub are community repackages, not official builds.
+- **Zotero and VS Code** on Flathub are community repackages, not official builds. **Tor Browser** installs the Tor Project's launcher, which downloads and verifies Tor Browser on first start.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
