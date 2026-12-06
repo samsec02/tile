@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="screenshots/tile_logo.svg" width="120" alt="Tile logo">
+</p>
+
 # Tile
 
 An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch ISO, run one script, answer a few questions, and you get an encrypted system with a themed tiling desktop.
