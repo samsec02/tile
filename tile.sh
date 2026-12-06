@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.6.1"
+VERSION="3.7"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -34,9 +34,26 @@ README_URL="https://github.com/samsec02/tile#readme"   # linked from the welcome
 TILE_PUBKEY="RWQkATKMPd30zb09ZGtL2DvQZghB5Y64j17xFv3iUhxpR3MQgVAuy0WM"
 
 # ----------------------------- Common settings -------------------------------
+# Defaults for the keyboard and time zone questions
 TIMEZONE="Europe/Stockholm"
-KEYMAP="sv-latin1"
-XKB_LAYOUT="se"
+KEYMAP="sv-latin1"         # console (LUKS prompt, TTY)
+XKB_LAYOUT="se"            # Hyprland
+KB_NAME="Swedish"
+
+# Keyboard layouts offered by the installer: id|name|console keymap|XKB layout
+KEYBOARD_TABLE=(
+  "se|Swedish|sv-latin1|se"
+  "us|English (US)|us|us"
+  "gb|English (UK)|uk|gb"
+  "de|German|de-latin1|de"
+  "no|Norwegian|no-latin1|no"
+  "dk|Danish|dk-latin1|dk"
+  "fi|Finnish|fi|fi"
+  "fr|French|fr-latin1|fr"
+  "es|Spanish|es|es"
+  "it|Italian|it|it"
+  "pl|Polish|pl|pl"
+)
 LANG_LOCALE="en_US.UTF-8"
 FORMAT_LOCALE="sv_SE.UTF-8"
 
@@ -45,7 +62,7 @@ COMMON_PKGS=(
   base linux linux-firmware
   btrfs-progs cryptsetup dosfstools
   networkmanager sudo nano vim git base-devel man-db man-pages
-  pacman-contrib zram-generator xdg-user-dirs python minisign
+  pacman-contrib zram-generator xdg-user-dirs python minisign pciutils
   # Hyprland desktop
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
   hyprlock hypridle waybar fuzzel mako swaybg
@@ -683,6 +700,71 @@ pick_dns() {
   if [[ "$1" == off ]]; then def=$i; fi
   PICK_HINT="$2" pick choice "Which DNS service?" "$def" "${opts[@]}"
   DNS_PROVIDER="${idlist[choice - 1]}"
+}
+
+# ----------------------------- Keyboard and time zone -------------------------
+# pick_keyboard -> KEYMAP (console), XKB_LAYOUT (Hyprland), KB_NAME. Loads the
+# keymap right away, so everything typed after it (names, passwords) uses it.
+pick_keyboard() {
+  local opts=() row id name km xkb def=1 i=1 choice
+  for row in "${KEYBOARD_TABLE[@]}"; do
+    IFS='|' read -r id name km xkb <<< "$row"
+    opts+=("$(printf '%-14s %s' "$name" "$xkb")")
+    [[ "$km" == "$KEYMAP" ]] && def=$i
+    i=$(( i + 1 ))
+  done
+  opts+=("Other          type a keymap name")
+  PICK_HINT="default" pick choice "Keyboard layout?" "$def" "${opts[@]}"
+  if (( choice <= ${#KEYBOARD_TABLE[@]} )); then
+    IFS='|' read -r id KB_NAME KEYMAP XKB_LAYOUT <<< "${KEYBOARD_TABLE[choice-1]}"
+  else
+    note "All console keymaps: localectl list-keymaps (e.g. pt-latin1, cz, br-abnt2)"
+    while true; do
+      ask "Console keymap: " km
+      if [[ -n "$km" ]] && localectl list-keymaps 2>/dev/null | grep -qxF -- "$km"; then break; fi
+      warn "Unknown keymap \"$km\"."
+    done
+    xkb="${km%%-*}"
+    ask "Desktop (XKB) layout [$xkb]: " XKB_LAYOUT
+    XKB_LAYOUT="${XKB_LAYOUT:-$xkb}"
+    if [[ -d /usr/share/X11/xkb/symbols && ! -f "/usr/share/X11/xkb/symbols/$XKB_LAYOUT" ]]; then
+      warn "\"$XKB_LAYOUT\" isn't a known XKB layout; the desktop uses \"us\" (kb_layout in hyprland.lua)."
+      XKB_LAYOUT="us"
+    fi
+    KEYMAP="$km"; KB_NAME="$km"
+  fi
+  loadkeys "$KEYMAP" 2>/dev/null || warn "Couldn't load $KEYMAP on this console."
+}
+
+# pick_timezone -> TIMEZONE. Takes Region/City, or just a city ("tokyo",
+# "new york"); shows a short list when several zones match.
+pick_timezone() {
+  local input q choice all=() matches=() exact=()
+  mapfile -t all < <(timedatectl list-timezones 2>/dev/null)
+  if (( ${#all[@]} == 0 )); then
+    mapfile -t all < <(cd /usr/share/zoneinfo && find . -type f -path './*/*' ! -path './posix/*' ! -path './right/*' | sed 's|^\./||' | sort)
+  fi
+  while true; do
+    ask "Time zone, city or Region/City [$TIMEZONE]: " input
+    input="${input:-$TIMEZONE}"
+    if printf '%s\n' "${all[@]}" | grep -qxF -- "$input"; then TIMEZONE="$input"; return 0; fi
+    q="${input// /_}"
+    mapfile -t matches < <(printf '%s\n' "${all[@]}" | grep -iF -- "$q")
+    mapfile -t exact < <(printf '%s\n' "${matches[@]}" | grep -i -- "/${q}\$")
+    if (( ${#exact[@]} == 1 )); then TIMEZONE="${exact[0]}"; return 0; fi
+    case ${#matches[@]} in
+      0) warn "No time zone matches \"$input\". Try a larger city nearby, e.g. Berlin, New York, Tokyo." ;;
+      1) TIMEZONE="${matches[0]}"; return 0 ;;
+      *)
+        if (( ${#matches[@]} > 9 )); then
+          warn "${#matches[@]} time zones match \"$input\". Be more specific, e.g. ${matches[0]}."
+        else
+          echo
+          PICK_HINT="first match" pick choice "Which one?" 1 "${matches[@]}"
+          TIMEZONE="${matches[choice-1]}"; return 0
+        fi ;;
+    esac
+  done
 }
 
 # ----------------------------- Kernel choice ---------------------------------
@@ -2068,6 +2150,202 @@ EOF
 
   # App names for the welcome window (id|name)
   printf '%s\n' "${APP_TABLE[@]}" | cut -d'|' -f1,2 > "$ROOT/usr/local/share/tile/apps.list"
+  cat > "$ROOT/usr/local/bin/tile-hardware" <<'EOF'
+#!/bin/bash
+# tile-hardware (also: tilefetch) — the machine at a glance, in the colours of
+# the active Tile theme. Reads only; needs no root.
+#   tile-hardware            logo + specs
+#   tile-hardware --no-logo  specs only
+SHARE=/usr/local/share/tile
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+SHOW_LOGO="yes"
+case "${1:-}" in
+  --no-logo) SHOW_LOGO="no" ;;
+  -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+# ---------------------------------------------------------------- colours --
+theme=$(cat "$CFG/tile/theme" 2>/dev/null)
+if [[ -f "$SHARE/themes/$theme.theme" ]]; then
+  # shellcheck source=/dev/null
+  source "$SHARE/themes/$theme.theme"
+fi
+: "${ACCENT:=7aa2f7}" "${ACCENT2:=bb9af7}" "${CYAN:=7dcfff}" "${GREEN:=9ece6a}"
+: "${YELLOW:=e0af68}" "${RED:=f7768e}" "${MUTED:=565f89}" "${FG:=c0caf5}" "${LABEL:=Tile}"
+rgb() { printf '\e[38;2;%d;%d;%dm' "0x${1:0:2}" "0x${1:2:2}" "0x${1:4:2}"; }
+if [[ -t 1 ]]; then
+  C0=$'\e[0m'; B=$'\e[1m'
+  A1=$(rgb "$ACCENT"); A2=$(rgb "$ACCENT2"); A3=$(rgb "$CYAN"); MU=$(rgb "$MUTED")
+  OKC=$(rgb "$GREEN"); WC=$(rgb "$YELLOW"); BC=$(rgb "$RED")
+else
+  C0=""; B=""; A1=""; A2=""; A3=""; MU=""; OKC=""; WC=""; BC=""
+fi
+
+# ---------------------------------------------------------------- helpers --
+human() { numfmt --to=iec-i --suffix=B --format='%.1f' "$1" 2>/dev/null | sed 's/\([0-9]\)\([KMGT]\)/\1 \2/'; }
+bar() {   # bar <percent> -> 12-cell meter, colour by level
+  local p=$1 n=$(( $1 * 12 / 100 )) c="$OKC" s=""
+  (( p >= 70 )) && c="$WC"; (( p >= 90 )) && c="$BC"
+  s="$c$(printf '%*s' "$n" '' | tr ' ' '#' | sed 's/#/■/g')$MU$(printf '%*s' $(( 12 - n )) '' | tr ' ' '#' | sed 's/#/■/g')$C0"
+  printf '%s' "$s"
+}
+INFO=()
+row()   { [[ -n "$2" ]] && INFO+=("$(printf '%s%-10s%s %s' "$A1$B" "$1" "$C0" "$2")"); }
+blank() { INFO+=(""); }
+
+# ---------------------------------------------------------------- system --
+os=$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Linux}" )   # subshell: os-release sets LOGO, NAME, ...
+tile_ver=$(cat "$SHARE/version" 2>/dev/null)
+host=$(uname -n)
+INFO+=("$A1$B$USER$C0$MU@$C0$A2$B$host$C0")
+INFO+=("$MU$(printf '%*s' $(( ${#USER} + ${#host} + 1 )) '' | tr ' ' '-' | sed 's/-/─/g')$C0")
+
+row "OS" "$os $(uname -m)${tile_ver:+ $MU·$C0 Tile $tile_ver}"
+
+vendor=$(cat /sys/devices/virtual/dmi/id/sys_vendor 2>/dev/null)
+product=$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)
+pver=$(cat /sys/devices/virtual/dmi/id/product_version 2>/dev/null)
+if [[ -z "$product" || "$product" =~ (To be filled|System Product Name|Default string) ]]; then
+  vendor=$(cat /sys/devices/virtual/dmi/id/board_vendor 2>/dev/null)
+  product=$(cat /sys/devices/virtual/dmi/id/board_name 2>/dev/null)
+fi
+[[ "$vendor" == LENOVO && -n "$pver" ]] && product="$pver"   # Lenovo keeps the model name here
+row "Host" "$(echo "$vendor $product" | sed -E 's/ +/ /g; s/^ //')"
+
+kver=$(uname -r)
+kname=""
+for d in /usr/lib/modules/"$kver"; do
+  case "$(cat "$d/pkgbase" 2>/dev/null)" in
+    linux-cachyos*) kname=" ${MU}(CachyOS)${C0}" ;;
+    linux)          kname=" ${MU}(Arch)${C0}" ;;
+  esac
+done
+row "Kernel" "$kver$kname"
+
+up=$(cut -d. -f1 /proc/uptime); d=$(( up / 86400 )); h=$(( up % 86400 / 3600 )); m=$(( up % 3600 / 60 ))
+ut=""; (( d > 0 )) && ut+="$d d "; (( h > 0 )) && ut+="$h h "; ut+="$m min"
+row "Uptime" "$ut"
+
+np=$(pacman -Qq 2>/dev/null | wc -l)
+nf=$(flatpak list --app --columns=application 2>/dev/null | grep -c .)
+row "Packages" "$np ${MU}pacman${C0}$( (( nf > 0 )) && printf ' %s·%s %s %sflatpak%s' "$MU" "$C0" "$nf" "$MU" "$C0")"
+
+hv=$(hyprctl version 2>/dev/null | grep -m1 -oP 'Hyprland \K[0-9][0-9.]*' || true)
+row "Desktop" "Hyprland${hv:+ $hv} ${MU}·${C0} $LABEL"
+
+case "${TERM:-}" in
+  xterm-kitty) term="kitty" ;;
+  foot*)       term="foot" ;;
+  *)           term="${TERM_PROGRAM:-${TERM:-?}}" ;;
+esac
+row "Terminal" "$term ${MU}·${C0} ${SHELL##*/}"
+
+blank
+# ---------------------------------------------------------------- hardware --
+cpu=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2- |
+      sed -E 's/\((R|TM|tm)\)//g; s/ CPU//; s/ [0-9]+-Core Processor//; s/ with Radeon.*//; s/ Processor//; s/@.*//; s/ +/ /g; s/^ //; s/ $//')
+mhz=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)
+ghz=""; [[ -n "$mhz" ]] && ghz=$(awk -v k="$mhz" 'BEGIN { printf "%.1f GHz", k / 1000000 }')
+row "CPU" "$cpu ${MU}(${C0}$(nproc)${MU})${C0}${ghz:+ ${MU}@${C0} $ghz}"
+
+if command -v lspci >/dev/null; then
+  while IFS= read -r g; do
+    name=$(sed -E 's/.*\[([^]]+)\][^[]*$/\1/' <<< "$g")
+    case "$g" in
+      *NVIDIA*)                gv="NVIDIA" ;;
+      *AMD*|*ATI*|*Radeon*)    gv="AMD" ;;
+      *Intel*)                 gv="Intel" ;;
+      *VMware*)                gv="VMware" ;;
+      *)                       gv="" ;;
+    esac
+    [[ "$name" == "$g" ]] && name=$(sed -E 's/^[^:]+:[^:]+: //' <<< "$g")
+    [[ -n "$gv" && "$name" != "$gv"* ]] && name="$gv $name"
+    row "GPU" "$name"
+  done < <(lspci 2>/dev/null | grep -E 'VGA|3D controller|Display controller' | sed 's/ (rev [0-9a-f]*)//')
+fi
+
+mt=$(awk '/^MemTotal/ { print $2 * 1024 }' /proc/meminfo)
+ma=$(awk '/^MemAvailable/ { print $2 * 1024 }' /proc/meminfo)
+mu=$(( mt - ma )); mp=$(( mu * 100 / mt ))
+row "Memory" "$(bar "$mp") $(human "$mu") ${MU}/${C0} $(human "$mt") ${MU}(${mp}%)${C0}"
+
+read -r dsize dused < <(df -B1 --output=size,used / 2>/dev/null | tail -n 1)
+if [[ -n "$dsize" ]]; then
+  dp=$(( dused * 100 / dsize ))
+  src=$(findmnt -no SOURCE / | sed 's/\[.*//')
+  fs=$(findmnt -no FSTYPE /)
+  enc=""; [[ "$(lsblk -no TYPE "$src" 2>/dev/null | head -n 1)" == crypt ]] && enc=" ${MU}·${C0} LUKS2"
+  row "Disk" "$(bar "$dp") $(human "$dused") ${MU}/${C0} $(human "$dsize") ${MU}(${dp}%)${C0} ${MU}·${C0} $fs$enc"
+fi
+
+if command -v hyprctl >/dev/null; then
+  while read -r out mode; do
+    res="${mode%@*}"; hz=$(printf '%.0f' "${mode#*@}" 2>/dev/null)
+    row "Display" "$res ${MU}@${C0} ${hz} Hz ${MU}($out)${C0}"
+  done < <(hyprctl monitors 2>/dev/null | awk '/^Monitor/ { o = $2 } /^\t[0-9]+x[0-9]+@/ { print o, $1 }')
+fi
+
+for b in /sys/class/power_supply/BAT*; do
+  [[ -d "$b" ]] || continue
+  cap=$(cat "$b/capacity" 2>/dev/null); st=$(cat "$b/status" 2>/dev/null)
+  bc="$OKC"; (( cap <= 20 )) && bc="$BC"
+  row "Battery" "$bc${cap}%$C0 ${MU}·${C0} ${st,,}"
+done
+
+blank
+# ---------------------------------------------------------------- tile --
+dns="off"; dconf=/etc/systemd/resolved.conf.d/tile-dns.conf
+if [[ -f "$dconf" ]]; then
+  case "$(sed -n 's/^# tile-dns: //p' "$dconf")" in
+    cloudflare) dns="Cloudflare" ;; adguard) dns="AdGuard DNS" ;; quad9) dns="Quad9" ;; *) dns="on" ;;
+  esac
+  dns+=" ${MU}(DNS over TLS)${C0}"
+fi
+row "DNS" "$dns"
+sec=()
+[[ -n "${enc:-}" ]] && sec+=("encrypted disk")
+systemctl is-active --quiet ufw 2>/dev/null && sec+=("firewall")
+[[ -s "$SHARE/minisign.pub" ]] && sec+=("signed updates")
+[[ -f /etc/snapper/configs/root ]] && sec+=("snapshots")
+row "Security" "$(IFS='|'; echo "${sec[*]}" | sed "s/|/ ${MU}·${C0} /g")"
+
+blank
+sw=""
+for c in "$ACCENT" "$ACCENT2" "$CYAN" "$GREEN" "$YELLOW" "$RED" "$FG" "$MUTED"; do
+  [[ -n "$C0" ]] && sw+="$(rgb "$c")███$C0 "
+done
+[[ -n "$sw" ]] && INFO+=("$sw")
+
+# ---------------------------------------------------------------- output --
+# The logo is Tile's layout: one tall window and two stacked ones.
+L1="$A1"; L2="$A2"; L3="$A3"
+ART=(
+  "${L1}▄██████▄${C0}  ${L2}▄██████▄${C0}"
+  "${L1}████████${C0}  ${L2}████████${C0}"
+  "${L1}████████${C0}  ${L2}████████${C0}"
+  "${L1}████████${C0}  ${L2}▀██████▀${C0}"
+  "${L1}████████${C0}          "
+  "${L1}████████${C0}  ${L3}▄██████▄${C0}"
+  "${L1}████████${C0}  ${L3}████████${C0}"
+  "${L1}████████${C0}  ${L3}████████${C0}"
+  "${L1}▀██████▀${C0}  ${L3}▀██████▀${C0}"
+  ""
+  "${MU}    t  i  l  e${C0}    "
+)
+echo
+if [[ "$SHOW_LOGO" == yes ]]; then
+  n=$(( ${#ART[@]} > ${#INFO[@]} ? ${#ART[@]} : ${#INFO[@]} ))
+  for (( i = 0; i < n; i++ )); do
+    if (( i < ${#ART[@]} )) && [[ -n "${ART[$i]}" ]]; then printf '   %s' "${ART[$i]}"; else printf '   %18s' ""; fi
+    printf '     %s\n' "${INFO[$i]:-}"
+  done
+else
+  printf '   %s\n' "${INFO[@]}"
+fi
+echo
+EOF
+  printf '#!/bin/bash\nexec tile-hardware "$@"\n' > "$ROOT/usr/local/bin/tilefetch"
+  chmod 755 "$ROOT/usr/local/bin/tilefetch"
   chmod 755 $ROOT/usr/local/bin/tile-*
 
   cat > $ROOT/usr/local/share/tile/keybinds.txt <<'EOF'
@@ -2116,7 +2394,7 @@ local mainMod     = "SUPER"
 
 hl.monitor({
     output   = "",
-    mode     = "preferred",
+    mode     = "highrr",      -- the highest refresh rate each screen offers
     position = "auto",
     scale    = "1",
 })
@@ -2193,7 +2471,7 @@ hl.config({
     },
 
     input = {
-        kb_layout = "se",
+        kb_layout = "@XKB_LAYOUT@",
         numlock_by_default = true,
         follow_mouse = 1,
         sensitivity  = 0,
@@ -2320,6 +2598,7 @@ hl.window_rule({
     float = true,
 })
 EOF
+  sed -i "s|@XKB_LAYOUT@|$XKB_LAYOUT|" "$S/hypr/hyprland.lua"
 
   # ---- Idle (hypridle) -------------------------------------------------------
   {
@@ -2933,7 +3212,7 @@ EOF
 # regenerate exactly the configs the installer would write for it.
 MACHINE_ENV_KEYS=(MACHINE MACHINE_LABEL HW_CPU HW_GPU_BASE HW_NVIDIA HW_NVIDIA_MODERN
                   HW_LAPTOP HW_GAMING HW_POWERD HW_EXTRA_PARAMS BOOT_TIMEOUT SNAPSHOTS
-                  APPS DNS_PROVIDER KERNEL)
+                  APPS DNS_PROVIDER KERNEL KEYMAP XKB_LAYOUT TIMEZONE)
 
 write_machine_env() {
   local key
@@ -3773,6 +4052,13 @@ select_profile
 # =============================================================================
 section "PHASE 2" "TARGET ACQUISITION"
 
+pick_keyboard
+ok "Keyboard: ${CY}$KB_NAME${C0} (console $KEYMAP, desktop $XKB_LAYOUT)"
+echo
+pick_timezone
+ok "Time zone: ${CY}$TIMEZONE${C0} (local time $(TZ="$TIMEZONE" date +%H:%M))"
+echo
+
 printf '  %sAvailable drives:%s\n' "$DIM" "$C0"
 lsblk -dpno NAME,SIZE,MODEL,TRAN -e 7,11 | sed "s/^/    ${CY}►${C0} /"
 echo
@@ -3897,7 +4183,9 @@ PLAN=(
   "Login    : greetd + tuigreet"
   "Firewall : ufw on (incoming blocked, outgoing allowed)"
   "DNS      : $(dns_label "$DNS_PROVIDER")"
-  "Locale   : English UI / Swedish keyboard + formats"
+  "Keyboard : $KB_NAME (console $KEYMAP, desktop $XKB_LAYOUT)"
+  "Time zone: $TIMEZONE"
+  "Locale   : English UI / ${FORMAT_LOCALE%%.*} formats (dates, numbers)"
   "Kernel   : $(kernel_label "$KERNEL")"
   "Cmdline  : $KERNEL_PARAMS"
 )
@@ -3920,7 +4208,7 @@ ok "${RD}Deployment ARMED${C0}"
 #  PHASE 3 — CREDENTIALS
 # =============================================================================
 section "PHASE 3" "CREDENTIALS"
-note "Disk encryption key — typed at every boot ($KEYMAP layout)."
+note "Disk encryption key — typed at every boot ($KB_NAME layout, $KEYMAP)."
 ask_password "Encryption key" LUKS_PASS
 ok "Encryption key stored in memory"
 echo
@@ -4017,6 +4305,7 @@ SUMMARY=(
   "Profile  : $MACHINE_LABEL"
   "Hostname : $HOSTNAME"
   "Operator : $USERNAME"
+  "Keyboard : $KB_NAME / $TIMEZONE"
   "Desktop  : Hyprland (Tile) / 10 themes / 100% scale"
   "Snapshots: $( [[ $SNAPSHOTS == yes ]] && echo "on (baseline snapshot taken)" || echo "off")"
   "Kernel   : $(kernel_label "$KERNEL")"
