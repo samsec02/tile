@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.5"
+VERSION="3.6"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -164,6 +164,7 @@ HW_LAPTOP="no"            # yes | no
 HW_GAMING="no"            # yes = gaming apps ticked by default in the app checklist
 HW_POWERD="no"            # yes = nvidia-powerd (Dynamic Boost, RTX 30+ laptops)
 HW_EXTRA_PARAMS=""        # extra kernel parameters for this machine
+KERNEL="arch"             # arch | cachyos (linux-cachyos, with Arch's kernel as a backup)
 BOOT_TIMEOUT=3
 MACHINE=""; MACHINE_LABEL=""; DEFAULT_HOSTNAME="arch-pc"
 MACHINE_PKGS=(); MACHINE_SERVICES=()
@@ -684,6 +685,27 @@ pick_dns() {
   DNS_PROVIDER="${idlist[choice - 1]}"
 }
 
+# ----------------------------- Kernel choice ---------------------------------
+# CachyOS's kernel is pre-selected on gaming machines without NVIDIA. On NVIDIA
+# it's offered too, but not pre-selected: tile-kernel keeps Arch's kernel as the
+# boot default whenever CachyOS's NVIDIA module lags behind a driver update.
+kernel_default() {
+  if [[ "$HW_GAMING" == yes && "$HW_NVIDIA" != yes ]]; then echo cachyos; else echo arch; fi
+}
+kernel_label() {
+  if [[ "$1" == cachyos ]]; then echo "CachyOS (linux-cachyos) + Arch as backup"; else echo "Arch (linux)"; fi
+}
+
+# pick_kernel <preselected arch|cachyos> <hint shown next to it>  -> KERNEL
+pick_kernel() {
+  local choice def=1
+  [[ "$1" == cachyos ]] && def=2
+  PICK_HINT="$2" pick choice "Which kernel?" "$def" \
+    "Arch     linux          Arch's own kernel" \
+    "CachyOS  linux-cachyos  Lower latency (Arch's kernel kept as backup)"
+  if (( choice == 2 )); then KERNEL="cachyos"; else KERNEL="arch"; fi
+}
+
 # set_machine_env <KEY> <value>: update one line of /etc/tile/machine.env.
 # Only on machines that already have a profile (tile-update creates it).
 set_machine_env() {
@@ -1151,12 +1173,15 @@ EOF
   cat > "$ROOT/usr/local/bin/tile-welcome" <<'EOF'
 #!/bin/bash
 # tile-welcome — the welcome window on the first login.
-# Started by Hyprland at login; opens a small kitty window that runs
-# "tile-welcome --page", which shows the Flathub app install progress.
+# Started by Hyprland at login. It opens a kitty window running
+# "tile-welcome --page", which shows the progress of the Flathub application
+# install and the essentials for getting started. Shown once per user; open
+# the page again any time with: tile-welcome --page
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 MARK="$CFG/.tile-welcome-done"
 README="@README_URL@"
 LIST="/var/lib/tile/flatpaks"
+NAMES="/usr/local/share/tile/apps.list"
 DONE_FLAG="/var/lib/flatpak-firstboot.done"
 
 if [[ "${1:-}" != "--page" ]]; then
@@ -1164,11 +1189,13 @@ if [[ "${1:-}" != "--page" ]]; then
   mkdir -p "$CFG" && touch "$MARK"
   sleep 2
   if command -v kitty >/dev/null; then
+    n=$(grep -c . "$LIST" 2>/dev/null); n=${n:-0}
+    rows=$(( 27 + (n + 2) / 3 )); (( rows < 32 )) && rows=32
     exec kitty --class tile-welcome --title "Welcome to Tile" \
-      -o remember_window_size=no -o initial_window_width=78c -o initial_window_height=25c \
+      -o remember_window_size=no -o initial_window_width=96c -o "initial_window_height=${rows}c" \
       tile-welcome --page
   fi
-  notify-send -t 15000 "Welcome to Tile" "Tap SUPER for apps  ·  SUPER + F1 for all shortcuts"
+  notify-send -t 15000 "Welcome to Tile" "Press SUPER for the app launcher, SUPER + F1 for all shortcuts."
   exit 0
 fi
 
@@ -1178,69 +1205,107 @@ MG=$'\e[1;35m'; BL=$'\e[1;34m'; GR=$'\e[1;32m'; YL=$'\e[1;33m'
 name=$(getent passwd "$USER" | cut -d: -f5); name="${name%%,*}"; name="${name:-$USER}"
 mapfile -t want < <(grep -v '^[[:space:]]*$' "$LIST" 2>/dev/null)
 total=${#want[@]}
+declare -A label=()
+for a in "${want[@]}"; do
+  n=$(grep -m1 "^${a//./\\.}|" "$NAMES" 2>/dev/null | cut -d'|' -f2)
+  label[$a]="${n:-${a##*.}}"
+done
 
-rep() { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
+rep()  { local s="" i; for ((i = 0; i < $2; i++)); do s+="$1"; done; printf '%s' "$s"; }
 link() { printf '\e]8;;%s\e\\%s\e]8;;\e\\' "$1" "$1"; }
 line() { printf '   %s\e[K\n' "$1"; }
+rule() { line "$DIM$(rep ─ 88)$C0"; }
 
-status() {   # sets: have, state (installing | waiting | done | incomplete), now
+declare -A done_app=()
+status() {   # sets: have, state (installing | waiting | done | incomplete), now, current
   local installed a sub
   installed=$(flatpak list --app --system --columns=application 2>/dev/null)
-  have=0
+  have=0; done_app=()
   for a in "${want[@]}"; do
-    if grep -qxF "$a" <<< "$installed"; then have=$(( have + 1 )); fi
+    if grep -qxF "$a" <<< "$installed"; then have=$(( have + 1 )); done_app[$a]=1; fi
   done
   sub=$(systemctl show -p SubState --value flatpak-firstboot 2>/dev/null)
-  now=""
-  if [[ -f "$DONE_FLAG" ]] || (( have >= total )); then state="done"
+  now=""; current=""
+  if (( have >= total )); then
+    state="done"
   elif [[ "$sub" == "start" ]]; then
     state="installing"
-    now=$(journalctl -u flatpak-firstboot -n 1 -o cat --no-pager 2>/dev/null | cut -c1-58)
-  elif systemctl is-enabled --quiet flatpak-firstboot 2>/dev/null; then
-    state="waiting"        # queued until the network is up, or retrying
-  else state="incomplete"
+    now=$(journalctl -u flatpak-firstboot -n 1 -o cat --no-pager 2>/dev/null | tr -cd '[:print:]' | cut -c1-74)
+    for a in "${want[@]}"; do
+      if [[ -z "${done_app[$a]:-}" && "$now" == *"$a"* ]]; then current="$a"; break; fi
+    done
+  elif [[ ! -f "$DONE_FLAG" ]] && systemctl is-enabled --quiet flatpak-firstboot 2>/dev/null; then
+    state="waiting"        # queued until the network is up, or between retries
+  else
+    state="incomplete"
   fi
 }
 
+apps_grid() {   # three columns: installed, installing, pending
+  local i=0 a mark cell row=""
+  for a in "${want[@]}"; do
+    if [[ -n "${done_app[$a]:-}" ]]; then mark="${GR}✓${C0}"
+    elif [[ "$a" == "$current" ]]; then mark="${CY}›${C0}"
+    else mark="${DIM}·${C0}"; fi
+    cell=$(printf '%s %-26.26s' "$mark" "${label[$a]}")
+    row+="$cell  "
+    i=$(( i + 1 ))
+    if (( i % 3 == 0 )); then line "$row"; row=""; fi
+  done
+  if [[ -n "$row" ]]; then line "$row"; fi
+}
+
 draw() {
-  local w=30 fill pct t=$(( SECONDS / 60 )):$(printf '%02d' $(( SECONDS % 60 )))
+  local w=40 fill t
+  t=$(printf '%02d:%02d' $(( SECONDS / 60 )) $(( SECONDS % 60 )))
   fill=$(( total > 0 ? have * w / total : w ))
   printf '\e[H\n'
   printf '   %s████████╗██╗██╗     ███████╗%s\e[K\n' "$BL" "$C0"
   printf '   %s╚══██╔══╝██║██║     ██╔════╝%s\e[K\n' "$BL" "$C0"
   printf '   %s   ██║   ██║██║     █████╗  %s     %sWelcome to Tile, %s.%s\e[K\n' "$CY" "$C0" "$WH" "$name" "$C0"
-  printf '   %s   ██║   ██║██║     ██╔══╝  %s     %sArch + Hyprland, ready to go.%s\e[K\n' "$CY" "$C0" "$DIM" "$C0"
+  printf '   %s   ██║   ██║██║     ██╔══╝  %s     %sArch Linux with Hyprland%s\e[K\n' "$CY" "$C0" "$DIM" "$C0"
   printf '   %s   ██║   ██║███████╗███████╗%s\e[K\n' "$MG" "$C0"
   printf '   %s   ╚═╝   ╚═╝╚══════╝╚══════╝%s\e[K\n' "$MG" "$C0"
-  line "$DIM$(rep ─ 66)$C0"
-  case "$state" in
-    done)
-      if (( total == 0 )); then line "No apps were selected. Add some anytime with ${WH}tile-apps${C0}."
-      else line "All your apps are installed. ${GR}Enjoy :)${C0}"; fi
-      line "You can close this window: ${WH}SUPER + Q${C0}" ;;
-    installing)
-      line "Your apps are installing from Flathub in the background."
-      line "Keep this window open; it updates by itself." ;;
-    waiting)
-      line "${YL}Waiting for the network${C0}, then the app install continues."
-      line "Keep this window open; it updates by itself." ;;
-    incomplete)
-      line "${YL}Some apps didn't install.${C0} Add them with ${WH}tile-apps${C0}."
-      line "You can close this window: ${WH}SUPER + Q${C0}" ;;
-  esac
-  line ""
-  if [[ "$state" == done ]]; then
-    line "Apps   ${GR}$(rep █ "$w")${C0}  $have / $total   ${GR}Done :)${C0}"
+  echo
+  rule
+  line "${WH}Applications${C0}"
+  if (( total == 0 )); then
+    line "No applications were selected during the installation."
+    line "Applications can be added at any time with ${WH}tile-apps${C0}."
   else
-    line "Apps   ${GR}$(rep █ "$fill")${DIM}$(rep ░ $(( w - fill )))${C0}  $have / $total   ${DIM}$t${C0}"
+    case "$state" in
+      done)
+        line "Installation complete. All $total applications are installed."
+        line "This window can be closed with ${WH}SUPER + Q${C0}." ;;
+      installing)
+        line "Installing $total applications from Flathub. This runs in the background;"
+        line "the window updates automatically and can be closed at any time." ;;
+      waiting)
+        line "${YL}Waiting for a network connection.${C0} The installation of $total applications"
+        line "starts automatically once the system is online." ;;
+      incomplete)
+        line "${YL}The installation finished, but $(( total - have )) of $total applications are missing.${C0}"
+        line "Install them with ${WH}tile-apps${C0}, or retry: ${WH}sudo systemctl restart flatpak-firstboot${C0}" ;;
+    esac
+    echo -e '\e[K'
+    if [[ "$state" == done ]]; then
+      line "Progress  ${GR}$(rep █ "$w")${C0}  $have / $total   ${GR}Complete${C0}"
+    else
+      line "Progress  ${GR}$(rep █ "$fill")${DIM}$(rep ░ $(( w - fill )))${C0}  $have / $total   ${DIM}$t${C0}"
+    fi
+    if [[ -n "$now" ]]; then line "${DIM}Current   $now${C0}"; else line ""; fi
+    echo -e '\e[K'
+    apps_grid
   fi
-  if [[ -n "$now" ]]; then line "${DIM}Now    $now${C0}"; else line ""; fi
-  line "$DIM$(rep ─ 66)$C0"
-  line "${CY}SUPER${C0}          app launcher      ${CY}SUPER + T${C0}    themes"
-  line "${CY}SUPER + Enter${C0}  terminal          ${CY}SUPER + F1${C0}   all shortcuts"
-  line "${CY}tile-update${C0}    update everything ${CY}tile-apps${C0}    add/remove apps"
-  line ""
-  line "Read more  $(link "$README")"
+  echo -e '\e[K'
+  rule
+  line "${WH}Getting started${C0}"
+  line "${CY}SUPER${C0}              App launcher            ${CY}SUPER + T${C0}      Themes"
+  line "${CY}SUPER + Enter${C0}      Terminal                ${CY}SUPER + F1${C0}     Keyboard shortcuts"
+  line "${CY}tile-update${C0}        Update the system       ${CY}tile-apps${C0}      Add or remove applications"
+  line "${CY}tile-doctor${C0}        Check system health     ${CY}tile-kernel${C0}    Kernel status and choice"
+  echo -e '\e[K'
+  line "Documentation      $(link "$README")"
   printf '\e[J'
 }
 
@@ -1253,8 +1318,8 @@ while true; do
   sleep 2
   status
 done
-if [[ "$first" != "done" && "$state" == "done" ]]; then
-  notify-send "Tile" "Your apps are installed :)"
+if [[ "$first" != "done" && "$state" == "done" && $total -gt 0 ]]; then
+  notify-send "Tile" "All applications are installed."
 fi
 read -rsn1 _   # stay open until a key is pressed (or SUPER + Q)
 EOF
@@ -1584,6 +1649,17 @@ done
 errs=$(journalctl -b -p err -q --no-pager 2>/dev/null | grep -c .)
 if (( errs > 0 )); then info "$errs error line(s) in the journal since boot (often harmless)" "journalctl -b -p err"; fi
 
+# ---------------------------------------------------------------- Kernel ----
+section "KERNEL"
+if command -v tile-kernel >/dev/null; then
+  read -r kstate ktext < <(tile-kernel --check)
+  case "$kstate" in
+    ok)   ok "$ktext" ;;
+    warn) warn "$ktext" "tile-kernel" ;;
+    *)    ok "Arch kernel ($(uname -r))" ;;
+  esac
+fi
+
 # ---------------------------------------------------------------- Packages --
 section "PACKAGES"
 if [[ -e /var/lib/pacman/db.lck ]] && ! pgrep -x pacman >/dev/null; then
@@ -1683,10 +1759,309 @@ if (( FAILS > 0 )); then
 elif (( WARNS > 0 )); then
   printf '  %sNo problems, %d warning(s).%s\n\n' "$YL" "$WARNS" "$C0"
 else
-  printf '  %sAll good :)%s\n\n' "$GR" "$C0"
+  printf '  %sNo problems found.%s\n\n' "$GR" "$C0"
 fi
 exit 0
 EOF
+  cat > "$ROOT/usr/local/bin/tile-kernel" <<'EOF'
+#!/bin/bash
+# tile-kernel — which kernel Tile boots: Arch's own (linux) or CachyOS's
+# (linux-cachyos). With CachyOS, Arch's kernel stays installed and keeps its
+# own boot entry as a backup.
+#
+#   tile-kernel               show the installed kernels and the boot default
+#   tile-kernel cachyos       add CachyOS's repository and kernel, boot it by default
+#   tile-kernel arch          remove the CachyOS kernel and repository again
+#   tile-kernel --sync        rewrite the boot entries (run by a pacman hook)
+#   tile-kernel --check       one-line health status (used by tile-doctor)
+#   -y, --yes                 don't ask for confirmation
+#
+# Trust: CachyOS packages are signed with CachyOS's key. The key's full
+# fingerprint is pinned below, and a downloaded key that doesn't match it is
+# never trusted. The [cachyos] repository is added *below* Arch's repositories,
+# so every package Arch also ships keeps coming from Arch; only the kernel and
+# its NVIDIA module come from CachyOS.
+#
+# NVIDIA: a kernel module only works with the nvidia-utils version it was
+# built for. Arch and CachyOS release on separate schedules, so after a driver
+# update CachyOS's module can lag behind for a while. "--sync" compares the
+# versions after every pacman run that touches a kernel or the driver, and
+# makes Arch's kernel the boot default until they match again.
+
+CACHYOS_FPR="882DCFE48E2051D48E2562ABF3B607488DB35A47"
+CACHYOS_SERVER='https://mirror.cachyos.org/repo/$arch/$repo'
+KEYSERVERS=(hkps://keyserver.ubuntu.com hkps://keys.openpgp.org)
+GNUPG=/etc/pacman.d/gnupg
+ENV=/etc/tile/machine.env
+PACCONF=/etc/pacman.conf
+BOOT=/boot
+ENTRIES="$BOOT/loader/entries"
+LOADER="$BOOT/loader/loader.conf"
+BEGIN="# >>> tile: cachyos"
+END="# <<< tile: cachyos"
+
+C0=$'\e[0m'; DIM=$'\e[2m'; CY=$'\e[1;36m'; GR=$'\e[1;32m'; YL=$'\e[1;33m'; RD=$'\e[1;31m'; WH=$'\e[1;37m'
+[[ -t 1 ]] || { C0=""; DIM=""; CY=""; GR=""; YL=""; RD=""; WH=""; }
+ok()   { printf '  %s[%s  OK  %s]%s %s\n' "$DIM" "$GR" "$DIM" "$C0" "$1"; }
+note() { printf '  %s[%s INFO %s]%s %s\n' "$DIM" "$CY" "$DIM" "$C0" "$1"; }
+warn() { printf '  %s[%s WARN %s]%s %s\n' "$DIM" "$YL" "$DIM" "$C0" "$1"; }
+die()  { printf '  %s[%s FAIL %s]%s %s\n' "$DIM" "$RD" "$DIM" "$C0" "$1"; exit 1; }
+
+as_root() { if (( EUID != 0 )); then exec sudo "$0" "$@"; fi; }
+
+pref() { local k; k=$(grep -m1 -oP '^KERNEL=\K\w+' "$ENV" 2>/dev/null); echo "${k:-arch}"; }
+set_pref() {
+  [[ -f "$ENV" ]] || return 0
+  sed -i '/^KERNEL=/d' "$ENV"
+  echo "KERNEL=$1" >> "$ENV"
+}
+installed() { pacman -Q "$1" >/dev/null 2>&1; }
+pkgver() { pacman -Q "$1" 2>/dev/null | awk '{ print $2 }'; }
+
+# ---------------------------------------------------------------- repository --
+repo_present() { grep -qxF "$BEGIN" "$PACCONF" 2>/dev/null; }
+repo_remove() {
+  repo_present || return 0
+  awk -v b="$BEGIN" -v e="$END" '$0 == b { skip = 1; next } $0 == e { skip = 0; next } !skip' \
+    "$PACCONF" > "$PACCONF.tile-tmp" && mv -f "$PACCONF.tile-tmp" "$PACCONF"
+}
+repo_write() {   # repo_write <"Server = ..." | "Include = ...">
+  repo_remove
+  printf '%s\n# Added by tile-kernel for the CachyOS kernel. Keep it below the Arch\n# repositories, so packages Arch also ships keep coming from Arch.\n[cachyos]\n%s\n%s\n' \
+    "$BEGIN" "$1" "$END" >> "$PACCONF"
+}
+
+key_fpr() {   # prints the fingerprint of the key in pacman's keyring, if any
+  gpg --homedir "$GNUPG" --batch --with-colons --fingerprint "$CACHYOS_FPR" 2>/dev/null |
+    awk -F: '$1 == "fpr" { print $10; exit }'
+}
+key_trust() {
+  local ks i
+  if [[ "$(key_fpr)" != "$CACHYOS_FPR" ]]; then
+    for ks in "${KEYSERVERS[@]}"; do
+      for i in 1 2; do
+        pacman-key --keyserver "$ks" --recv-keys "$CACHYOS_FPR" >/dev/null 2>&1 && break 2
+        sleep $(( i * 3 ))
+      done
+    done
+  fi
+  [[ "$(key_fpr)" == "$CACHYOS_FPR" ]] || return 1
+  pacman-key --lsign-key "$CACHYOS_FPR" >/dev/null 2>&1
+}
+gpg_stop() { gpgconf --homedir "$GNUPG" --kill all >/dev/null 2>&1; return 0; }
+
+# ---------------------------------------------------------------- boot entries --
+kver_of() {   # kver_of <pkgbase>: the module directory (kernel release) of a kernel package
+  local d
+  for d in /usr/lib/modules/*/; do
+    if [[ "$(cat "$d/pkgbase" 2>/dev/null)" == "$1" ]]; then basename "$d"; return 0; fi
+  done
+  return 1
+}
+
+PROBLEM=""
+kernel_ok() {   # kernel_ok <pkgbase>: bootable, and (with NVIDIA) the module matches nvidia-utils
+  local kver want have
+  PROBLEM=""
+  [[ -f "$BOOT/vmlinuz-$1" && -f "$BOOT/initramfs-$1.img" ]] || { PROBLEM="its kernel or initramfs is missing from $BOOT"; return 1; }
+  kver=$(kver_of "$1") || { PROBLEM="its modules are missing"; return 1; }
+  if installed nvidia-utils; then
+    want=$(pkgver nvidia-utils); want="${want#*:}"; want="${want%-*}"
+    have=$(modinfo -k "$kver" -F version nvidia 2>/dev/null)
+    if [[ "$have" != "$want" ]]; then
+      PROBLEM="its NVIDIA module (${have:-missing}) doesn't match nvidia-utils ($want) yet"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+write_entry() {   # write_entry <file> <title> <kernel image> <initramfs> <options>
+  local tmp="$ENTRIES/.$1.tmp"
+  printf 'title   %s\nlinux   /%s\ninitrd  /%s\noptions %s\n' "$2" "$3" "$4" "$5" > "$tmp"
+  if cmp -s "$tmp" "$ENTRIES/$1"; then rm -f "$tmp"; else mv -f "$tmp" "$ENTRIES/$1"; fi
+}
+
+sync_boot() {
+  local opts want="arch.conf" cur
+  if [[ ! -f "$ENTRIES/arch.conf" ]]; then
+    note "No $ENTRIES/arch.conf: the boot entries on this machine aren't Tile's, so they're left alone."
+    return 0
+  fi
+  opts=$(grep -m1 '^options' "$ENTRIES/arch.conf" | sed -E 's/^options[[:space:]]+//')
+
+  if [[ -f "$BOOT/vmlinuz-linux-cachyos" ]]; then
+    write_entry cachyos.conf "Arch Linux (CachyOS kernel)" vmlinuz-linux-cachyos initramfs-linux-cachyos.img "$opts"
+    if [[ -f "$BOOT/initramfs-linux-cachyos-fallback.img" ]]; then
+      write_entry cachyos-fallback.conf "Arch Linux (CachyOS kernel, fallback)" vmlinuz-linux-cachyos initramfs-linux-cachyos-fallback.img "$opts"
+    else
+      rm -f "$ENTRIES/cachyos-fallback.conf"
+    fi
+  else
+    rm -f "$ENTRIES/cachyos.conf" "$ENTRIES/cachyos-fallback.conf"
+  fi
+
+  if [[ "$(pref)" == cachyos && -f "$ENTRIES/cachyos.conf" ]]; then
+    if kernel_ok linux-cachyos; then
+      want="cachyos.conf"
+    else
+      warn "The CachyOS kernel can't boot safely right now: $PROBLEM."
+      warn "Arch's kernel boots by default until that's fixed (usually within a day)."
+    fi
+  fi
+
+  # Only manage the default when it's one of Tile's own entries
+  cur=$(grep -m1 -oP '^default\s+\K\S+' "$LOADER" 2>/dev/null)
+  case "$cur" in
+    ""|arch.conf|cachyos.conf)
+      if [[ "$cur" != "$want" ]]; then
+        if grep -q '^default' "$LOADER" 2>/dev/null; then sed -i -E "s/^default\s+.*/default $want/" "$LOADER"
+        else echo "default $want" >> "$LOADER"; fi
+        note "Boot default: $want"
+      fi
+      ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------- commands --
+confirm() {   # confirm <question>  (yes when -y was given or there's no terminal)
+  [[ "$YES" == yes || ! -t 0 ]] && return 0
+  local r; read -rp "  $1 [Y/n]: " r
+  [[ "${r,,}" != n* ]]
+}
+
+enable_cachyos() {
+  local pkgs=(cachyos-keyring cachyos-mirrorlist linux-cachyos) i
+  if installed linux-cachyos && repo_present; then
+    set_pref cachyos; sync_boot; ok "The CachyOS kernel is already installed."; return 0
+  fi
+  [[ "$(uname -m)" == x86_64 ]] || die "The CachyOS kernel needs an x86_64 machine."
+  if installed nvidia-open; then pkgs+=(linux-cachyos-nvidia-open); fi
+  echo
+  note "This adds CachyOS's package repository (below Arch's) and installs:"
+  note "  ${pkgs[*]}"
+  note "The whole system is updated at the same time (pacman -Syu)."
+  confirm "Continue?" || { note "Nothing was changed."; return 0; }
+
+  note "Fetching CachyOS's signing key ($CACHYOS_FPR)"
+  if ! key_trust; then
+    gpg_stop; set_pref arch
+    die "Couldn't get CachyOS's signing key, or it didn't match the pinned fingerprint. Nothing was changed."
+  fi
+  ok "Key verified against the pinned fingerprint"
+  repo_write "Server = $CACHYOS_SERVER"   # one server until cachyos-mirrorlist is installed
+  set_pref cachyos
+  for i in 1 2 3; do
+    pacman -Syu --needed --noconfirm "${pkgs[@]}" && break
+    if (( i == 3 )); then
+      repo_remove; set_pref arch; sync_boot
+      pacman-key --delete "$CACHYOS_FPR" >/dev/null 2>&1; gpg_stop
+      die "Installing the CachyOS kernel failed. The repository was removed again; Arch's kernel is unchanged."
+    fi
+    warn "Attempt $i of 3 failed, retrying in $(( i * 5 )) s"; sleep $(( i * 5 ))
+  done
+  repo_write "Include = /etc/pacman.d/cachyos-mirrorlist"
+  gpg_stop
+  sync_boot
+  ok "CachyOS kernel installed. It boots by default from the next reboot; Arch's kernel stays in the boot menu."
+}
+
+disable_cachyos() {
+  local pkgs=()
+  installed linux || die "Arch's kernel (linux) isn't installed, so the CachyOS kernel can't be removed safely."
+  mapfile -t pkgs < <(pacman -Qq linux-cachyos linux-cachyos-headers linux-cachyos-nvidia-open \
+                        cachyos-keyring cachyos-mirrorlist 2>/dev/null)
+  if (( ${#pkgs[@]} == 0 )) && ! repo_present; then
+    set_pref arch; sync_boot; ok "The CachyOS kernel isn't installed."; return 0
+  fi
+  echo
+  note "This removes: ${pkgs[*]:-nothing} and the [cachyos] repository."
+  confirm "Continue?" || { note "Nothing was changed."; return 0; }
+  set_pref arch
+  if (( ${#pkgs[@]} > 0 )); then pacman -Rns --noconfirm "${pkgs[@]}" || die "Removing the packages failed."; fi
+  repo_remove
+  pacman-key --delete "$CACHYOS_FPR" >/dev/null 2>&1
+  gpg_stop
+  sync_boot
+  ok "CachyOS kernel removed. Arch's kernel boots by default."
+}
+
+status() {
+  local p label running
+  running=$(uname -r)
+  echo
+  printf '  %sKERNELS%s\n' "$WH" "$C0"
+  for p in linux linux-cachyos; do
+    if [[ "$p" == linux ]]; then label="Arch   "; else label="CachyOS"; fi
+    if installed "$p"; then
+      printf '  %s  %-14s %-22s' "$label" "$p" "$(pkgver "$p")"
+      [[ "$(kver_of "$p")" == "$running" ]] && printf '  %srunning%s' "$GR" "$C0"
+      echo
+    else
+      printf '  %s  %-14s %snot installed%s\n' "$label" "$p" "$DIM" "$C0"
+    fi
+  done
+  echo
+  printf '  Preferred    : %s\n' "$(pref)"
+  printf '  Boot default : %s\n' "$(grep -m1 -oP '^default\s+\K\S+' "$LOADER" 2>/dev/null || echo "unknown (no access to $LOADER)")"
+  printf '  Repository   : %s\n' "$(repo_present && echo "[cachyos] added" || echo "not added")"
+  echo
+  printf '  %sChange it: tile-kernel cachyos | tile-kernel arch%s\n\n' "$DIM" "$C0"
+}
+
+check() {   # prints: ok <text> | warn <text> | off
+  if [[ "$(pref)" != cachyos ]]; then
+    if installed linux-cachyos; then echo "warn The CachyOS kernel is installed, but Tile's profile says Arch"; else echo "off"; fi
+    return 0
+  fi
+  installed linux-cachyos || { echo "warn CachyOS kernel chosen but not installed"; return 0; }
+  if kernel_ok linux-cachyos; then echo "ok CachyOS kernel $(pkgver linux-cachyos), Arch's kernel as backup"
+  else echo "warn CachyOS kernel can't boot safely: $PROBLEM (Arch's kernel boots meanwhile)"; fi
+}
+
+YES="no"; cmd=""
+for a in "$@"; do
+  case "$a" in
+    -y|--yes) YES="yes" ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) cmd="$a" ;;
+  esac
+done
+case "$cmd" in
+  "")        status ;;
+  --check)   check ;;
+  --sync)    as_root "$@"; sync_boot ;;
+  cachyos)   as_root "$@"; enable_cachyos ;;
+  arch)      as_root "$@"; disable_cachyos ;;
+  *)         echo "usage: tile-kernel [cachyos | arch | --sync | --check] [-y]"; exit 1 ;;
+esac
+EOF
+
+  # Keeps the boot entries and the boot default right after kernel or NVIDIA
+  # driver updates. Runs after mkinitcpio's hook (90-), so the images exist.
+  mkdir -p "$ROOT/etc/pacman.d/hooks"
+  cat > "$ROOT/etc/pacman.d/hooks/95-tile-kernel.hook" <<'EOF'
+# Written by Tile: keeps the boot entries in step with the installed kernels.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = linux
+Target = linux-cachyos
+Target = nvidia-utils
+Target = nvidia-open
+Target = linux-cachyos-nvidia-open
+
+[Action]
+Description = Checking Tile's boot entries...
+When = PostTransaction
+Exec = /usr/local/bin/tile-kernel --sync
+EOF
+
+  # App names for the welcome window (id|name)
+  printf '%s\n' "${APP_TABLE[@]}" | cut -d'|' -f1,2 > "$ROOT/usr/local/share/tile/apps.list"
   chmod 755 $ROOT/usr/local/bin/tile-*
 
   cat > $ROOT/usr/local/share/tile/keybinds.txt <<'EOF'
@@ -2490,6 +2865,13 @@ do_windows() {
   umount /tmp/winesp
 }
 
+# tile-kernel (written by do_desktop) does the work, the same way it does on an
+# installed system: pinned key, [cachyos] below Arch's repos, boot entries.
+do_cachyos() {
+  # snapper can't reach its D-Bus service inside the chroot: skip snap-pac here
+  arch-chroot /mnt env SNAP_PAC_SKIP=y /usr/local/bin/tile-kernel cachyos --yes
+}
+
 do_flatpaks() {
   retry 3 arch-chroot /mnt flatpak remote-add --if-not-exists flathub "$FLATHUB" || return 1
   (( ${#FLATPAKS[@]} > 0 )) || return 0
@@ -2545,7 +2927,7 @@ EOF
 # regenerate exactly the configs the installer would write for it.
 MACHINE_ENV_KEYS=(MACHINE MACHINE_LABEL HW_CPU HW_GPU_BASE HW_NVIDIA HW_NVIDIA_MODERN
                   HW_LAPTOP HW_GAMING HW_POWERD HW_EXTRA_PARAMS BOOT_TIMEOUT SNAPSHOTS
-                  APPS DNS_PROVIDER)
+                  APPS DNS_PROVIDER KERNEL)
 
 write_machine_env() {
   local key
@@ -2602,6 +2984,10 @@ machine_setup() {
   select_profile
   SNAPSHOTS="no"
   if [[ -f /etc/snapper/configs/root ]]; then SNAPSHOTS="yes"; fi
+  local cur="arch"
+  if pacman -Q linux-cachyos >/dev/null 2>&1; then cur="cachyos"; fi
+  echo
+  pick_kernel "$cur" "current"
   write_machine_env "$1"
 }
 # =============================================================================
@@ -2618,7 +3004,7 @@ machine_setup() {
 SYS="${TILE_SYSROOT:-}"
 
 # Folders Tile owns on the system (replaced on update, old copy backed up).
-TILE_PREFIXES=(usr/local/bin usr/local/share/tile etc/greetd etc/dconf etc/skel usr/share/backgrounds/tile)
+TILE_PREFIXES=(usr/local/bin usr/local/share/tile etc/greetd etc/dconf etc/skel etc/pacman.d/hooks usr/share/backgrounds/tile)
 # Files in ~/.config that tile-theme owns (theme symlinks, current theme, GTK
 # settings it edits). tile-update never touches them; "tile-theme init" does.
 THEME_OWNED=(waybar/style.css kitty/theme.conf fuzzel/fuzzel.ini mako/config
@@ -2807,6 +3193,7 @@ tile_update() {
   # apps that are installed now, and the DNS that is configured now.
   local envtmp="$UPD_TMP/machine.env.new" installed_now row id
   unset APPS DNS_PROVIDER
+  KERNEL="arch"
   # shellcheck source=/dev/null
   source "$env"            # MACHINE_LABEL etc. for the plan below
   cp "$env" "$envtmp"
@@ -2823,6 +3210,12 @@ tile_update() {
     DNS_PROVIDER=$(dns_current)
     if [[ "$DNS_PROVIDER" == off ]]; then DNS_NOTE="yes"; fi
     printf 'DNS_PROVIDER=%q\n' "$DNS_PROVIDER" >> "$envtmp"
+  fi
+  # Profiles from before 3.6 have no kernel choice: keep what's installed.
+  if ! grep -q '^KERNEL=' "$env"; then
+    KERNEL="arch"
+    if pacman -Q linux-cachyos >/dev/null 2>&1; then KERNEL="cachyos"; else KERNEL_NOTE="yes"; fi
+    printf 'KERNEL=%q\n' "$KERNEL" >> "$envtmp"
   fi
   if ! cmp -s "$env" "$envtmp"; then env="$envtmp"; fi
 
@@ -3018,6 +3411,28 @@ tile_update() {
   printf '%s\n' "$VERSION" | sudo tee "$SYS/usr/local/share/tile/version" >/dev/null
   TILE_UPDATED="$from -> v$VERSION"
   if [[ -d "$ubk" ]]; then USER_BACKUP="$ubk"; fi
+  apply_kernel_choice
+}
+
+# The kernel choice in machine.env (set with --reconfigure) vs. what's installed.
+# tile-kernel does the work; it's the same command the installer uses.
+apply_kernel_choice() {
+  local have="arch" tk="$SYS/usr/local/bin/tile-kernel" go
+  if pacman -Q linux-cachyos >/dev/null 2>&1; then have="cachyos"; fi
+  [[ "${KERNEL:-arch}" == "$have" ]] && return 0
+  if [[ "$KERNEL" == cachyos ]]; then
+    echo
+    note "Adding the CachyOS kernel. Arch's kernel stays installed as a backup."
+    if sudo "$tk" cachyos --yes; then ok "CachyOS kernel installed: it boots by default after a reboot"; REBOOT="yes"
+    else warn "The CachyOS kernel couldn't be installed; Arch's kernel is still used. Retry with: tile-kernel cachyos"; fi
+  elif [[ "$RECONFIGURE" == yes ]]; then
+    echo
+    confirm go "Remove the CachyOS kernel and its repository?" y
+    if [[ "$go" == yes ]]; then
+      if sudo "$tk" arch --yes; then ok "CachyOS kernel removed"; else warn "Removing the CachyOS kernel failed: see the output above"; fi
+    fi
+  fi
+  return 0
 }
 
 # ----------------------------- 5. Reload -------------------------------------
@@ -3055,7 +3470,7 @@ update_main() {
   TILE_SELF=$(readlink -f "${BASH_SOURCE[0]}")
   UPD_TMP="${TILE_TMP:-$(mktemp -d -t tile-update.XXXXXX)}"
   REBOOT="no"; TILE_UPDATED=""; USER_BACKUP=""; SUDO_KEEPALIVE=""
-  SYS_CHANGED=(); U_NEW=(); U_UPDATE=(); U_KEEP=(); U_SAME=(); U_MINE=(); NEW_APPS=(); DNS_NOTE="no"
+  SYS_CHANGED=(); U_NEW=(); U_UPDATE=(); U_KEEP=(); U_SAME=(); U_MINE=(); NEW_APPS=(); DNS_NOTE="no"; KERNEL_NOTE="no"
   trap 'cursor_on; [[ -n "$SUDO_KEEPALIVE" ]] && { pkill -P "$SUDO_KEEPALIVE" 2>/dev/null; kill "$SUDO_KEEPALIVE" 2>/dev/null; }; rm -rf "$UPD_TMP"' EXIT
 
   exec 9>"${XDG_RUNTIME_DIR:-/tmp}/tile-update.lock"
@@ -3092,6 +3507,7 @@ update_main() {
   [[ "$REBOOT" == yes ]] && summary+=("Reboot   : recommended (new kernel installed)")
   (( ${#NEW_APPS[@]} > 0 )) && summary+=("New apps : ${#NEW_APPS[@]} in the catalog -> add them with tile-apps")
   [[ "$DNS_NOTE" == yes ]] && summary+=("New      : secure DNS -> set it up with tile-dns")
+  [[ "$KERNEL_NOTE" == yes && -n "$TILE_UPDATED" ]] && summary+=("New      : CachyOS kernel option -> tile-kernel")
   echo
   box "$( [[ $CHECK == yes ]] && echo "CHECK COMPLETE" || echo "UPDATE COMPLETE" )" "${summary[@]}"
   if [[ -n "$TILE_UPDATED" ]] && (( ${#U_KEEP[@]} > 0 )); then
@@ -3401,6 +3817,13 @@ if [[ "$SNAPSHOTS" == yes ]]; then ok "Snapshots: ${CY}on${C0} (snapper + snap-p
 else ok "Snapshots: ${DIM}off${C0}"; fi
 
 echo
+note "CachyOS's kernel is tuned for low latency (smoother frame times under load)."
+note "It comes from CachyOS's own repository, signed with their key, and Arch's"
+note "kernel stays installed as a second boot entry."
+if [[ "$(kernel_default)" == cachyos ]]; then pick_kernel cachyos "recommended"; else pick_kernel arch "default"; fi
+ok "Kernel: ${CY}$(kernel_label "$KERNEL")${C0}"
+
+echo
 mapfile -t DEF_APPS < <(default_apps)
 pick_apps "${DEF_APPS[@]}"
 read -ra SEL_APPS <<< "$APPS"
@@ -3469,7 +3892,8 @@ PLAN=(
   "Firewall : ufw on (incoming blocked, outgoing allowed)"
   "DNS      : $(dns_label "$DNS_PROVIDER")"
   "Locale   : English UI / Swedish keyboard + formats"
-  "Kernel   : $KERNEL_PARAMS"
+  "Kernel   : $(kernel_label "$KERNEL")"
+  "Cmdline  : $KERNEL_PARAMS"
 )
 wrap_into PLAN "Drivers  :" "${MACHINE_PKGS[@]}"
 if (( ${#APP_NAMES[@]} > 0 )); then wrap_into PLAN "Apps     :" "${APP_NAMES[@]}"
@@ -3529,6 +3953,7 @@ add_step soft "Installing extras"        do_extras
 add_step hard "Writing fstab"            do_fstab
 add_step hard "Building Tile desktop"    do_desktop
 add_step hard "Configuring system"       do_configure
+[[ "$KERNEL" == cachyos ]]  && add_step soft "Installing CachyOS kernel" do_cachyos
 add_step hard "Creating operator"        do_user
 [[ "$ADD_WINDOWS" == yes ]] && add_step soft "Linking Windows boot" do_windows
 add_step soft "Deploying Flatpak apps"   do_flatpaks
@@ -3553,6 +3978,12 @@ after_step() {
       ;;
     do_flatpaks)
       FLATPAK_OK="$LAST_OK"
+      ;;
+    do_cachyos)
+      if [[ "$LAST_OK" != yes ]]; then
+        KERNEL="arch"
+        warn "The CachyOS kernel couldn't be installed. Arch's kernel is used; try later with: tile-kernel cachyos"
+      fi
       ;;
   esac
   return 0
@@ -3582,6 +4013,7 @@ SUMMARY=(
   "Operator : $USERNAME"
   "Desktop  : Hyprland (Tile) / 10 themes / 100% scale"
   "Snapshots: $( [[ $SNAPSHOTS == yes ]] && echo "on (baseline snapshot taken)" || echo "off")"
+  "Kernel   : $(kernel_label "$KERNEL")"
   "Duration : $ELAPSED"
   "Log      : /var/log/arch-install.log"
 )
@@ -3620,6 +4052,10 @@ if [[ -n "$WIN_ESP" ]]; then
 fi
 if [[ "$NVIDIA" == "yes" ]]; then
   NV_LINES=("* Check driver status: nvidia-smi")
+  if [[ "$KERNEL" == cachyos ]]; then
+    NV_LINES+=("* If CachyOS's NVIDIA module lags behind a driver update,"
+               "  Arch's kernel boots until it catches up (tile-kernel)")
+  fi
   if [[ "$HYBRID" == "yes" ]]; then
     NV_LINES+=("* Offload an app to the dGPU: prime-run <app>"
                "* Steam games pick the dGPU automatically")
