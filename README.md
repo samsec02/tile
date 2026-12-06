@@ -27,6 +27,7 @@ bash tile.sh
 - **Disk**: LUKS2 encryption, Btrfs with zstd compression, zram swap
 - **Snapshots** (optional): snapper + snap-pac, one before and after every pacman transaction
 - **Boot**: systemd-boot with a systemd-based initramfs that asks for the disk passphrase
+- **Kernel**: Arch's own, or CachyOS's low-latency kernel with Arch's kept as a backup boot entry
 - **Desktop**: Hyprland (Lua config), Waybar, fuzzel, mako, hyprlock, hypridle
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
@@ -117,9 +118,20 @@ Checks the system and changes nothing. Each warning comes with the command that 
 - the network, DNS lookups, secure DNS and the firewall
 - chosen apps that aren't installed, and snapshots
 - configs with a `.tile-new` version waiting
+- the kernel: whether the CachyOS kernel (if chosen) is installed and safe to boot
 - battery wear, on laptops
 
 It exits with 1 when it finds a problem, so it also works in scripts.
+
+### `tile-kernel`: choose the kernel
+
+```bash
+tile-kernel             # installed kernels and the boot default
+tile-kernel cachyos     # add the CachyOS kernel and boot it by default
+tile-kernel arch        # remove it again
+```
+
+Arch's own kernel (`linux`) is always installed. `tile-kernel cachyos` adds `linux-cachyos` next to it, plus `linux-cachyos-nvidia-open` on NVIDIA machines. The CachyOS kernel becomes the boot default, and Arch's kernel stays in the boot menu as a backup. `tile-kernel arch` removes the CachyOS kernel, its repository and its key. How this works is described under [Kernel choice](#kernel-choice).
 
 ### `tile-theme`: change the theme
 
@@ -168,6 +180,7 @@ The installer detects your hardware, then asks for:
 - a username and a hostname
 - whether to set up snapshots
 - which apps to install
+- which kernel to use (CachyOS's is pre-selected on gaming machines without NVIDIA)
 - which DNS service to use
 - two passwords: disk encryption and login
 
@@ -179,7 +192,7 @@ Don't pipe it into bash (`curl … | bash`). The installer asks questions, and t
 
 After the reboot, unlock the disk and log in. A small **Welcome to Tile** window opens on the first login, once per user.
 
-The Flathub apps are normally installed during the install. If that step fails, or on NVIDIA machines, they're installed on first boot by `flatpak-firstboot.service` instead. The welcome window shows that progress, refreshes every few seconds, and says **Done :)** when every app is in place, with a desktop notification too. If the apps were already installed, it says so right away.
+The Flathub apps are normally installed during the install. If that step fails, or on NVIDIA machines, they're installed on first boot by `flatpak-firstboot.service` instead. The welcome window lists every chosen app with its status, shows overall progress, and refreshes every few seconds. When every app is in place it reports the installation as complete and sends a desktop notification. If the apps were already installed, it says so right away. The window also lists the essential shortcuts and commands, and links to this README.
 
 Closing the window doesn't stop anything; the installs keep running in the background. To follow them in a terminal, run `journalctl -fu flatpak-firstboot`. To open the page again, run `tile-welcome --page`.
 
@@ -254,6 +267,20 @@ All subvolumes are mounted with `noatime,compress=zstd`. Swap is zram, sized at 
 The catalog is `APP_TABLE` at the top of the script: one row per app, with its Flathub ID, name, category and default. The installer shows it as a checklist. Gaming apps are pre-ticked on machines with a dedicated GPU, and the rest follow each row's default.
 
 `tile-update` never installs an app you didn't choose. When a new Tile version adds an app to the catalog, the update only mentions it, and you can add it with `tile-apps`.
+
+### Kernel choice
+
+The [CachyOS](https://cachyos.org/) kernel is built for low latency: full preemption, a 1000 Hz timer, and compiler optimisations (LTO, profile-guided). On a desktop this mostly shows as smoother frame times when other things run in the background.
+
+It comes from CachyOS's own package repository. Tile adds only what's needed for the kernel:
+
+- **Pinned key.** CachyOS's signing key is fetched from a keyserver and only trusted if its full fingerprint matches the one in `tile.sh` (`882DCFE48E2051D48E2562ABF3B607488DB35A47`).
+- **Repository below Arch's.** `[cachyos]` is added at the end of `/etc/pacman.conf`, between `# >>> tile: cachyos` markers. Every package Arch also ships keeps coming from Arch; only the kernel, its NVIDIA module and CachyOS's keyring and mirror list come from CachyOS. CachyOS's fully optimised repositories (x86-64-v3/v4) are not used.
+- **Two boot entries.** `arch.conf` and `cachyos.conf`, with the same kernel options. The default is the CachyOS entry.
+
+A pacman hook (`/etc/pacman.d/hooks/95-tile-kernel.hook`) runs `tile-kernel --sync` after every transaction that touches a kernel or the NVIDIA driver. It keeps the boot entries in step with the installed kernels and checks that the CachyOS kernel can boot. On NVIDIA machines that includes the driver: a kernel module only works with the `nvidia-utils` version it was built for, and Arch and CachyOS release driver updates on separate schedules. When CachyOS's module lags behind, the hook makes Arch's kernel the boot default and says so. Once the versions match again, the CachyOS kernel is the default again.
+
+If the CachyOS repository or key can't be reached during the install, the step is skipped, everything it added is removed, and the system boots Arch's kernel.
 
 ### Secure DNS
 
