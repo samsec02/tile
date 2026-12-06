@@ -24,7 +24,7 @@ bash tile.sh
 
 ![The Tile desktop: Hyprland with Waybar and the Tokyo Night theme](screenshots/homescreen.png)
 
-## Theme screenshots
+## Themes
 
 Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
 
