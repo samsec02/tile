@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Samuel Ström
 # =============================================================================
 #
 #   ████████╗██╗██╗     ███████╗
@@ -22,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.8.1"
+VERSION="3.9"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -72,6 +74,7 @@ COMMON_PKGS=(
   kitty thunar gvfs tumbler firefox
   # Desktop helpers
   network-manager-applet blueman pavucontrol brightnessctl playerctl
+  python-gobject gtk4 gtk4-layer-shell hyprsunset
   grim slurp wl-clipboard libnotify polkit gnome-keyring
   # Firewall
   ufw
@@ -1237,6 +1240,1028 @@ case "$choice" in
 esac
 EOF
 
+  # The Tile menu (click the logo) and the control panel: one small GTK app.
+  cat > "$ROOT/usr/local/bin/tile-panel" <<'TILE_EOF'
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""tile-panel: the Tile menu and the control panel.
+
+  tile-panel menu       the Tile menu, under the logo in the top-left corner
+  tile-panel control    the control panel, in the top-right corner
+  tile-panel --daemon   stay in the background (Hyprland starts this at login)
+
+Asking for the panel that is already open closes it, so the bar buttons work
+as toggles. Escape, or a click anywhere outside the panel, closes it too.
+The colours follow the current Tile theme.
+"""
+import glob
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from ctypes import CDLL
+from string import Template
+
+# gtk4-layer-shell must be loaded before GTK, or it can't hook into Wayland.
+try:
+    CDLL("libgtk4-layer-shell.so")
+    LAYER = True
+except OSError:
+    LAYER = False
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+if LAYER:
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell as LayerShell
+    except (ValueError, ImportError):
+        LAYER = False
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+SHARE = "/usr/local/share/tile"
+CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+DEVNULL = subprocess.DEVNULL
+
+# Nerd Font icons (JetBrainsMono Nerd Font is Tile's UI font)
+ICON = {
+    "wifi": "\U000F05A9", "wifi-off": "\U000F05AA",
+    "bt": "\U000F00AF", "bt-off": "\U000F00B2",
+    "night": "\U000F0594", "dnd": "\U000F009B", "bell": "\U000F009A",
+    "vol": "\U000F057E", "mute": "\U000F0581",
+    "sun": "\U000F0599", "moon": "\U000F0594",
+    "bat": "\U000F0079", "charging": "\U000F0084",
+    "power-saver": "\U000F032A", "balanced": "\U000F05D1", "performance": "\U000F04C5",
+    "lock": "\U000F033E", "sleep": "\U000F04B2", "logout": "\U000F0343",
+    "restart": "\U000F0709", "power": "\U000F0425", "more": "\U000F0142",
+    "info": "\U000F02FD", "panel": "\U000F062E", "apps": "\U000F003B",
+    "update": "\U000F06B0", "doctor": "\U000F04D9", "palette": "\U000F03D8",
+    "keys": "\U000F030C",
+}
+PROFILE_LABEL = {"power-saver": "Saver", "balanced": "Balanced", "performance": "Performance"}
+
+FALLBACK = {"BG": "1e242e", "FG": "eceff4", "MUTED": "616e88", "ACCENT": "88c0d0",
+            "ACCENT2": "81a1c1", "CYAN": "8fbcbb", "GREEN": "a3be8c", "YELLOW": "ebcb8b",
+            "RED": "bf616a", "SEL": "3b4252", "MODE": "dark"}
+
+
+# ------------------------------------------------------------- commands --
+def run(*cmd, timeout=3):
+    """Run a command and return its output, or '' if it fails."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=DEVNULL)
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def ok(*cmd, timeout=15):
+    try:
+        return subprocess.run(cmd, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL,
+                              timeout=timeout).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def spawn(*cmd):
+    """Start a program that keeps running after the panel closes."""
+    try:
+        subprocess.Popen(cmd, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def have(cmd):
+    return shutil.which(cmd) is not None
+
+
+def in_terminal(title, *cmd, hold=False):
+    args = ["kitty", "--class", "tile-float", "--title", title]
+    if hold:
+        args.append("--hold")
+    spawn(*args, *cmd)
+
+
+# ---------------------------------------------------------------- theme --
+def read_theme():
+    tid = ""
+    try:
+        with open(f"{CFG}/tile/theme") as f:
+            tid = f.read().strip()
+    except OSError:
+        pass
+    if not tid or not os.path.exists(f"{SHARE}/themes/{tid}.theme"):
+        tid = "tokyo-dark"
+    theme = dict(FALLBACK, ID=tid)
+    try:
+        with open(f"{SHARE}/themes/{tid}.theme") as f:
+            for line in f:
+                key, sep, val = line.strip().partition("=")
+                if sep:
+                    theme[key] = val.strip('"')
+    except OSError:
+        pass
+    return theme
+
+
+def mix(a, b, f):
+    """Blend two hex colours: f=0 gives a, f=1 gives b."""
+    ca = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+    return "".join(f"{round(x + (y - x) * f):02x}" for x, y in zip(ca, cb))
+
+
+def theme_families():
+    """[(family, label, accent colour)] in the order of themes.list."""
+    out, seen = [], set()
+    try:
+        with open(f"{SHARE}/themes.list") as f:
+            rows = [line.strip().split("|", 1) for line in f if "|" in line]
+    except OSError:
+        rows = []
+    for tid, label in rows:
+        fam = tid.rsplit("-", 1)[0]
+        if fam in seen:
+            continue
+        seen.add(fam)
+        accent = "888888"
+        try:
+            with open(f"{SHARE}/themes/{fam}-dark.theme") as f:
+                for line in f:
+                    if line.startswith("ACCENT="):
+                        accent = line.strip().split("=", 1)[1]
+        except OSError:
+            pass
+        out.append((fam, label.split(" — ")[0], accent))
+    return out
+
+
+# Pixel corners like the Tile logo and the bar: a square box with two shadows
+# in the same colour, above and below and N px narrower on each side, which
+# leaves an N x N notch in every corner.
+CSS = Template("""
+window.tile-backdrop, window.tile-backdrop > box { background: transparent; }
+.frame {
+    background: #$ACCENT;
+    padding: 2px;
+    margin: 4px 0;
+    box-shadow: 0 -8px 0 -4px #$ACCENT, 0 8px 0 -4px #$ACCENT;
+}
+.panel {
+    background: #$BG;
+    color: #$FG;
+    padding: 14px;
+    box-shadow: 0 -4px 0 -2px #$BG, 0 4px 0 -2px #$BG;
+    margin: 2px 0;
+    font-family: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", monospace;
+    font-size: 13px;
+}
+.panel.menu { padding: 6px; }
+label { color: inherit; }
+.dim { color: #$MUTED; }
+.title { font-weight: bold; }
+.small { font-size: 11px; }
+.icon { font-size: 16px; min-width: 22px; }
+
+button {
+    background: none; border: none; box-shadow: none; outline: none;
+    color: inherit; padding: 0; margin: 0; min-height: 0; min-width: 0;
+    border-radius: 0; text-shadow: none; -gtk-icon-shadow: none;
+}
+.tile, .chip, .powerbtn {
+    background: #$SURFACE;
+    box-shadow: 0 -6px 0 -3px #$SURFACE, 0 6px 0 -3px #$SURFACE;
+    margin: 3px 0;
+}
+.tile { padding: 8px 10px; }
+.tile:hover, .chip:hover, .powerbtn:hover { background: #$HOVER; box-shadow: 0 -6px 0 -3px #$HOVER, 0 6px 0 -3px #$HOVER; }
+.tile.on, .chip.on { background: #$ACCENT; color: #$BG; box-shadow: 0 -6px 0 -3px #$ACCENT, 0 6px 0 -3px #$ACCENT; }
+.tile.on .dim, .chip.on .dim { color: #$ONDIM; }
+.more { padding: 0 4px 0 10px; color: inherit; }
+.chip { padding: 6px 10px; }
+.powerbtn { padding: 8px 0; font-size: 16px; }
+.powerbtn.confirm { background: #$RED; color: #$BG; box-shadow: 0 -6px 0 -3px #$RED, 0 6px 0 -3px #$RED; }
+.swatch { min-width: 26px; min-height: 18px; margin: 3px 0; }
+.swatch.current { box-shadow: 0 0 0 2px #$BG, 0 0 0 4px #$FG; }
+.section { margin-top: 4px; }
+
+scale { padding: 0; margin: 0 4px; }
+scale trough { background: #$SURFACE; min-height: 6px; border-radius: 0; border: none; }
+scale highlight { background: #$ACCENT; border-radius: 0; border: none; }
+scale slider {
+    background: #$FG; min-width: 12px; min-height: 16px; margin: -5px -6px;
+    border-radius: 0; border: none; box-shadow: none; outline: none;
+}
+switch { background: #$SURFACE; border: none; border-radius: 0; min-height: 20px; }
+switch:checked { background: #$ACCENT; }
+switch slider { background: #$FG; border-radius: 0; border: none; box-shadow: none; min-width: 18px; min-height: 18px; margin: 1px; }
+switch image { color: transparent; }
+
+.menuitem { padding: 6px 10px; }
+.menuitem:hover { background: #$ACCENT; color: #$BG; }
+.menuitem:hover .dim { color: #$ONDIM; }
+.menuitem.confirm { background: #$RED; color: #$BG; }
+.sep { background: #$SURFACE; min-height: 1px; margin: 4px 8px; }
+.note { color: #$RED; font-size: 11px; }
+""")
+
+
+def build_css():
+    t = read_theme()
+    vals = {k: t.get(k, FALLBACK[k]) for k in FALLBACK if k != "MODE"}
+    vals["SURFACE"] = mix(vals["BG"], vals["FG"], 0.08)
+    vals["HOVER"] = mix(vals["BG"], vals["FG"], 0.16)
+    vals["ONDIM"] = mix(vals["ACCENT"], vals["BG"], 0.65)
+    swatches = "".join(f".swatch-{fam} {{ background: #{accent}; }}\n" for fam, _, accent in theme_families())
+    return CSS.substitute(vals) + swatches
+
+
+def css_load(provider, text):
+    if hasattr(provider, "load_from_string"):   # GTK 4.12 and newer
+        provider.load_from_string(text)
+    else:
+        provider.load_from_data(text, -1)
+
+
+# -------------------------------------------------------------- state ---
+def sysread(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def collect():
+    """Read everything the control panel shows. Runs in a worker thread."""
+    s = {}
+
+    # Wi-Fi (only if the machine has a Wi-Fi device)
+    s["wifi"] = None
+    if have("nmcli") and "wifi" in run("nmcli", "-t", "-f", "TYPE", "device").split():
+        ssid = ""
+        for line in run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active").splitlines():
+            name, _, kind = line.rpartition(":")
+            if kind == "802-11-wireless":
+                ssid = name.replace("\\:", ":")
+                break
+        s["wifi"] = {"on": run("nmcli", "radio", "wifi").strip() == "enabled", "ssid": ssid}
+
+    # Bluetooth (only if there's a controller)
+    s["bt"] = None
+    if have("bluetoothctl"):
+        out = run("bluetoothctl", "show", timeout=2)
+        if "Powered:" in out:
+            dev = ""
+            for line in run("bluetoothctl", "devices", "Connected", timeout=2).splitlines():
+                parts = line.split(" ", 2)
+                if len(parts) == 3 and parts[0] == "Device":
+                    dev = parts[2]
+                    break
+            s["bt"] = {"on": "Powered: yes" in out, "device": dev}
+
+    s["dnd"] = "do-not-disturb" in run("makoctl", "mode").split() if have("makoctl") else None
+    s["night"] = ok("pgrep", "-x", "hyprsunset") if have("hyprsunset") else None
+
+    # Volume of the default output
+    s["vol"] = None
+    m = re.search(r"Volume:\s*([\d.]+)", out := run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"))
+    if m:
+        s["vol"] = {"v": min(float(m.group(1)), 1.0), "muted": "[MUTED]" in out}
+
+    # Screen brightness (laptops)
+    s["bright"] = None
+    parts = run("brightnessctl", "-m", "-c", "backlight").splitlines()
+    if parts and len(f := parts[0].split(",")) >= 4 and f[3].rstrip("%").isdigit():
+        s["bright"] = int(f[3].rstrip("%"))
+
+    # Power profile
+    s["profiles"] = None
+    if have("powerprofilesctl"):
+        names = re.findall(r"^\*?\s*([a-z-]+):\s*$", run("powerprofilesctl", "list"), re.M)
+        order = [p for p in ("power-saver", "balanced", "performance") if p in names]
+        if order:
+            s["profiles"] = {"list": order, "cur": run("powerprofilesctl", "get").strip()}
+
+    # Battery and charge limit
+    s["battery"] = None
+    for bat in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        cap = sysread(f"{bat}/capacity")
+        if cap.isdigit():
+            s["battery"] = {"pct": int(cap), "status": sysread(f"{bat}/status")}
+            break
+    s["limit"] = None
+    if s["battery"] and have("tile-battery-limit"):
+        raw = run("tile-battery-limit", "--raw").split()
+        if len(raw) == 2:
+            s["limit"] = {"on": raw[0] == "on", "method": raw[1]}
+
+    s["theme"] = read_theme()["ID"]
+    return s
+
+
+# ---------------------------------------------------------- small widgets --
+def label(text="", css=(), xalign=0.0, wrap=False):
+    lab = Gtk.Label(label=text, xalign=xalign)
+    for c in css:
+        lab.add_css_class(c)
+    if wrap:
+        lab.set_wrap(True)
+        lab.set_max_width_chars(36)
+    return lab
+
+
+def hbox(spacing=8, *children):
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=spacing)
+    for c in children:
+        box.append(c)
+    return box
+
+
+def vbox(spacing=8, *children):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+    for c in children:
+        box.append(c)
+    return box
+
+
+class Toggle(Gtk.Box):
+    """A quick-settings tile: click to switch on/off, › for the settings app."""
+
+    def __init__(self, title, on_toggle, on_more=None):
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL)
+        self.add_css_class("tile")
+        self.set_hexpand(True)
+        self.icon = label("", ("icon",))
+        self.title = label(title, ("title",))
+        self.sub = label("", ("dim", "small"))
+        self.sub.set_ellipsize(Pango.EllipsizeMode.END)
+        self.sub.set_max_width_chars(14)
+        text = vbox(0, self.title, self.sub)
+        main = Gtk.Button(child=hbox(8, self.icon, text), hexpand=True)
+        main.connect("clicked", lambda *_: on_toggle())
+        self.append(main)
+        if on_more:
+            more = Gtk.Button(label=ICON["more"])
+            more.add_css_class("more")
+            more.set_tooltip_text(f"{title} settings")
+            more.connect("clicked", lambda *_: on_more())
+            self.append(more)
+
+    def show_state(self, on, icon, sub):
+        self.icon.set_text(icon)
+        self.sub.set_text(sub)
+        if on:
+            self.add_css_class("on")
+        else:
+            self.remove_css_class("on")
+
+
+class ConfirmButton(Gtk.Button):
+    """Runs its action on the second click, so a slip doesn't shut down the PC."""
+
+    def __init__(self, content, tip, action, note=None, css="powerbtn", text=None):
+        super().__init__(child=content)
+        self.add_css_class(css)
+        self.tip, self.action, self.note, self.armed = tip, action, note, False
+        self.text, self.orig = text, text.get_text() if text else ""   # label to reword while armed
+        self.set_tooltip_text(tip)
+        self.connect("clicked", self._clicked)
+
+    def _clicked(self, *_):
+        if self.armed:
+            self.action()
+            return
+        self.armed = True
+        self.add_css_class("confirm")
+        if self.text:
+            self.text.set_text(f"Click again to {self.tip.lower()}")
+        if self.note:
+            self.note.set_text(f"Click again to {self.tip.lower()}")
+            self.note.set_visible(True)
+        GLib.timeout_add_seconds(3, self._disarm)
+
+    def _disarm(self):
+        self.armed = False
+        self.remove_css_class("confirm")
+        if self.text:
+            self.text.set_text(self.orig)
+        if self.note:
+            self.note.set_visible(False)
+        return False
+
+
+# ---------------------------------------------------------------- window --
+class Panel(Gtk.ApplicationWindow):
+    def __init__(self, app, mode):
+        super().__init__(application=app, title="tile-panel")
+        self.app, self.mode = app, mode
+        self.timer = None
+        self.closed = False
+        self.updating = False
+        self.pending = {}
+        self.add_css_class("tile-backdrop")
+
+        self.frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.frame.add_css_class("frame")
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.panel.add_css_class("panel")
+        self.frame.append(self.panel)
+
+        if LAYER:
+            LayerShell.init_for_window(self)
+            LayerShell.set_namespace(self, "tile-panel")
+            LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+            for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM,
+                         LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
+                LayerShell.set_anchor(self, edge, True)
+            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
+            # A transparent layer over the screen (below the bar) holds the
+            # panel; a click on the empty part closes it.
+            root = Gtk.Box(hexpand=True, vexpand=True)
+            self.frame.set_halign(Gtk.Align.START if mode == "menu" else Gtk.Align.END)
+            self.frame.set_valign(Gtk.Align.START)
+            self.frame.set_hexpand(True)
+            self.frame.set_margin_start(8)
+            self.frame.set_margin_end(8)
+            self.frame.set_margin_top(4)
+            root.append(self.frame)
+            click = Gtk.GestureClick()
+            click.connect("pressed", self.on_backdrop)
+            root.add_controller(click)
+            self.set_child(root)
+        else:
+            # Without layer shell: a plain undecorated window that closes
+            # when it loses focus.
+            self.set_decorated(False)
+            self.set_child(self.frame)
+            self.connect("notify::is-active", lambda *_: self.is_active() or self.close())
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.add_controller(keys)
+        self.connect("close-request", self.on_close)
+
+        if mode == "menu":
+            self.build_menu()
+        else:
+            self.build_control()
+
+    # ---- closing
+    def on_key(self, _ctl, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def on_backdrop(self, _gesture, _n, x, y):
+        w = self.get_child().pick(x, y, Gtk.PickFlags.DEFAULT)
+        while w is not None:
+            if w is self.frame:
+                return
+            w = w.get_parent()
+        self.close()
+
+    def on_close(self, *_):
+        self.closed = True
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if self.app.win is self:
+            self.app.win = None
+        return False
+
+    def act(self, fn):
+        """Close the panel, then run fn (for items that open something)."""
+        def go(*_):
+            self.close()
+            fn()
+        return go
+
+    # ------------------------------------------------------- Tile menu --
+    def build_menu(self):
+        self.panel.add_css_class("menu")
+        self.panel.set_spacing(0)
+        self.panel.set_size_request(260, -1)
+
+        def item(icon, text, hint, fn, confirm=False):
+            text_lab = label(text)
+            row = hbox(10, label(icon, ("icon",)), text_lab)
+            hint_lab = label(hint, ("dim", "small"), xalign=1.0)
+            hint_lab.set_hexpand(True)
+            row.append(hint_lab)
+            if confirm:
+                btn = ConfirmButton(row, text.rstrip("."), self.act(fn), css="menuitem", text=text_lab)
+            else:
+                btn = Gtk.Button(child=row)
+                btn.add_css_class("menuitem")
+                btn.connect("clicked", self.act(fn))
+            self.panel.append(btn)
+
+        def sep():
+            s = Gtk.Box()
+            s.add_css_class("sep")
+            self.panel.append(s)
+
+        item(ICON["info"], "About this computer", "",
+             lambda: in_terminal("About this computer", "tile-hardware", hold=True))
+        item(ICON["panel"], "Control panel", "Super+I", lambda: self.app.toggle("control"))
+        sep()
+        item(ICON["apps"], "Apps…", "", lambda: in_terminal("Tile apps", "tile-apps"))
+        item(ICON["update"], "Check for updates…", "",
+             lambda: spawn("kitty", "--class", "tile-update", "--hold", "tile-update"))
+        item(ICON["doctor"], "Health check", "", lambda: in_terminal("Health check", "tile-doctor", hold=True))
+        item(ICON["palette"], "Change theme…", "Super+T", lambda: spawn("tile-theme", "menu"))
+        item(ICON["keys"], "Keyboard shortcuts", "Super+F1", lambda: spawn("tile-keybinds"))
+        sep()
+        item(ICON["lock"], "Lock screen", "Super+L", lambda: spawn("loginctl", "lock-session"))
+        item(ICON["sleep"], "Sleep", "", lambda: spawn("systemctl", "suspend"))
+        item(ICON["logout"], "Log out…", "", lambda: spawn("hyprctl", "dispatch", "hl.dsp.exit()"), confirm=True)
+        item(ICON["restart"], "Restart…", "", lambda: spawn("systemctl", "reboot"), confirm=True)
+        item(ICON["power"], "Shut down…", "", lambda: spawn("systemctl", "poweroff"), confirm=True)
+
+    # --------------------------------------------------- control panel --
+    def build_control(self):
+        p = self.panel
+
+        # Header: logo, name and version, host
+        logo = Gtk.Image.new_from_file(f"{CFG}/waybar/logo.svg")
+        logo.set_pixel_size(20)
+        version = sysread(f"{SHARE}/version")
+        head = hbox(10, logo, label("Tile", ("title",)), label(f"v{version}" if version else "", ("dim",)))
+        host = label(socket.gethostname(), ("dim",), xalign=1.0)
+        host.set_hexpand(True)
+        head.append(host)
+        p.append(head)
+
+        # Quick toggles, two per row
+        self.grid = Gtk.Grid(column_spacing=8, row_spacing=6, column_homogeneous=True)
+        p.append(self.grid)
+        self.t_wifi = Toggle("Wi-Fi", self.toggle_wifi, lambda: in_terminal("Wi-Fi", "nmtui"))
+        self.t_bt = Toggle("Bluetooth", self.toggle_bt, lambda: spawn("blueman-manager"))
+        self.t_night = Toggle("Night light", self.toggle_night)
+        self.t_dnd = Toggle("Do not disturb", self.toggle_dnd)
+        self.toggles = [self.t_wifi, self.t_bt, self.t_night, self.t_dnd]
+        self.placed = None
+
+        # Sliders
+        self.vol_icon = Gtk.Button(label=ICON["vol"])
+        self.vol_icon.add_css_class("icon")
+        self.vol_icon.set_tooltip_text("Mute")
+        self.vol_icon.connect("clicked", lambda *_: self.work(self.do_mute))
+        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.vol.set_hexpand(True)
+        self.vol.set_draw_value(False)
+        self.vol.connect("value-changed", self.on_volume)
+        sound_more = Gtk.Button(label=ICON["more"])
+        sound_more.add_css_class("more")
+        sound_more.set_tooltip_text("Sound settings")
+        sound_more.connect("clicked", self.act(lambda: spawn("pavucontrol")))
+        self.row_vol = hbox(6, self.vol_icon, self.vol, sound_more)
+        p.append(self.row_vol)
+
+        self.bright = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+        self.bright.set_hexpand(True)
+        self.bright.set_draw_value(False)
+        self.bright.connect("value-changed", self.on_bright)
+        self.row_bright = hbox(6, label(ICON["sun"], ("icon",)), self.bright)
+        p.append(self.row_bright)
+
+        # Power mode
+        self.row_power = vbox(6, label("Power mode", ("dim", "small")))
+        self.power_box = Gtk.Box(spacing=6, homogeneous=True)
+        self.row_power.append(self.power_box)
+        self.power_btns = {}
+        p.append(self.row_power)
+
+        # Battery
+        self.bat_label = label("", ())
+        self.limit = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.limit_handler = self.limit.connect("notify::active", self.on_limit)
+        self.limit_sub = label("", ("dim", "small"), wrap=True)
+        limit_text = vbox(0, label("Limit charge to 80%"), self.limit_sub)
+        limit_text.set_hexpand(True)
+        self.limit_row = hbox(10, limit_text, self.limit)
+        self.row_bat = vbox(6, self.bat_label, self.limit_row)
+        self.row_bat.add_css_class("section")
+        p.append(self.row_bat)
+
+        # Theme
+        self.swatches = {}
+        sw_box = Gtk.Box(spacing=6)
+        for fam, name, accent in theme_families():
+            b = Gtk.Button()
+            b.add_css_class("swatch")
+            b.add_css_class(f"swatch-{fam}")
+            b.set_tooltip_text(name)
+            b.connect("clicked", lambda _b, fam=fam: self.set_theme(fam))
+            sw_box.append(b)
+            self.swatches[fam] = b
+        self.mode_btn = Gtk.Button()
+        self.mode_btn.add_css_class("chip")
+        self.mode_btn.set_hexpand(True)
+        self.mode_btn.connect("clicked", lambda *_: self.work(lambda: ok("tile-theme", "toggle"), recolor=True))
+        p.append(vbox(6, label("Theme", ("dim", "small")), hbox(8, sw_box, self.mode_btn)))
+
+        # Power buttons
+        self.note = label("", ("note",), xalign=0.5)
+        self.note.set_visible(False)
+        btns = Gtk.Box(spacing=6, homogeneous=True)
+        btns.add_css_class("section")
+        plain = [(ICON["lock"], "Lock screen", lambda: spawn("loginctl", "lock-session")),
+                 (ICON["sleep"], "Sleep", lambda: spawn("systemctl", "suspend"))]
+        for icon, tip, fn in plain:
+            b = Gtk.Button(label=icon)
+            b.add_css_class("powerbtn")
+            b.set_tooltip_text(tip)
+            b.connect("clicked", self.act(fn))
+            btns.append(b)
+        for icon, tip, fn in [(ICON["logout"], "Log out", lambda: spawn("hyprctl", "dispatch", "hl.dsp.exit()")),
+                              (ICON["restart"], "Restart", lambda: spawn("systemctl", "reboot")),
+                              (ICON["power"], "Shut down", lambda: spawn("systemctl", "poweroff"))]:
+            btns.append(ConfirmButton(label(icon, xalign=0.5), tip, self.act(fn), note=self.note))
+        p.append(btns)
+        p.append(self.note)
+
+        self.panel.set_size_request(340, -1)
+        if self.app.cache:
+            self.apply(self.app.cache)
+        else:
+            for w in (self.row_vol, self.row_bright, self.row_power, self.row_bat):
+                w.set_visible(False)
+        self.refresh()
+        self.timer = GLib.timeout_add_seconds(2, self.refresh)
+
+    # ---- state in / out
+    def refresh(self):
+        threading.Thread(target=lambda: GLib.idle_add(self.apply, collect()), daemon=True).start()
+        return True     # keep the 2-second timer going
+
+    def refresh_once(self):
+        self.refresh()
+        return False
+
+    def work(self, fn, recolor=False):
+        """Run an action off the UI thread, then refresh."""
+        def job():
+            fn()
+            GLib.idle_add(self.refresh_once)
+            if recolor:
+                GLib.idle_add(self.app.load_css)
+        threading.Thread(target=job, daemon=True).start()
+
+    def apply(self, s):
+        if self.closed:           # a late result for a panel that's already gone
+            return False
+        self.app.cache = s
+        self.updating = True
+        try:
+            self._apply(s)
+        finally:
+            self.updating = False
+        return False
+
+    def _apply(self, s):
+        # Toggles: lay out only those this machine has
+        wifi, bt = s["wifi"], s["bt"]
+        if wifi:
+            self.t_wifi.show_state(wifi["on"], ICON["wifi"] if wifi["on"] else ICON["wifi-off"],
+                                   (wifi["ssid"] or "Not connected") if wifi["on"] else "Off")
+        if bt:
+            self.t_bt.show_state(bt["on"], ICON["bt"] if bt["on"] else ICON["bt-off"],
+                                 (bt["device"] or "On") if bt["on"] else "Off")
+        if s["night"] is not None:
+            self.t_night.show_state(s["night"], ICON["night"], "On" if s["night"] else "Off")
+        if s["dnd"] is not None:
+            self.t_dnd.show_state(s["dnd"], ICON["dnd"] if s["dnd"] else ICON["bell"],
+                                  "On" if s["dnd"] else "Off")
+        shown = [t for t, v in zip(self.toggles, (wifi, bt, s["night"], s["dnd"])) if v is not None]
+        if shown != self.placed:
+            for t in self.toggles:
+                if t.get_parent() is not None:
+                    self.grid.remove(t)
+            for i, t in enumerate(shown):
+                self.grid.attach(t, i % 2, i // 2, 1, 1)
+            self.placed = shown
+
+        # Volume
+        vol = s["vol"]
+        self.row_vol.set_visible(vol is not None)
+        if vol and "vol" not in self.pending:
+            self.vol.set_value(round(vol["v"] * 100))
+            self.vol_icon.set_label(ICON["mute"] if vol["muted"] else ICON["vol"])
+            self.vol_icon.set_tooltip_text("Unmute" if vol["muted"] else "Mute")
+
+        # Brightness
+        self.row_bright.set_visible(s["bright"] is not None)
+        if s["bright"] is not None and "bright" not in self.pending:
+            self.bright.set_value(max(1, s["bright"]))
+
+        # Power profiles
+        prof = s["profiles"]
+        self.row_power.set_visible(prof is not None)
+        if prof:
+            if list(self.power_btns) != prof["list"]:
+                for b in self.power_btns.values():
+                    self.power_box.remove(b)
+                self.power_btns = {}
+                for name in prof["list"]:
+                    b = Gtk.Button(child=hbox(6, label(ICON[name]), label(PROFILE_LABEL[name])))
+                    b.add_css_class("chip")
+                    b.connect("clicked", lambda _b, n=name: self.work(lambda: ok("powerprofilesctl", "set", n)))
+                    self.power_box.append(b)
+                    self.power_btns[name] = b
+            for name, b in self.power_btns.items():
+                if name == prof["cur"]:
+                    b.add_css_class("on")
+                else:
+                    b.remove_css_class("on")
+
+        # Battery
+        bat = s["battery"]
+        self.row_bat.set_visible(bat is not None)
+        if bat:
+            charging = bat["status"] == "Charging"
+            state = {"Charging": "charging", "Discharging": "on battery", "Full": "full",
+                     "Not charging": "plugged in, not charging"}.get(bat["status"], bat["status"].lower())
+            self.bat_label.set_text(f"{ICON['charging'] if charging else ICON['bat']}  Battery {bat['pct']}%  ·  {state}")
+            lim = s["limit"]
+            self.limit_row.set_visible(lim is not None)
+            if lim:
+                self.limit.handler_block(self.limit_handler)
+                self.limit.set_active(lim["on"])
+                self.limit.handler_unblock(self.limit_handler)
+                self.limit_sub.set_text("Stops charging at 80%" if lim["method"] == "threshold"
+                                        else "Lenovo conservation mode: stops at about 80% (60% on some models)")
+
+        # Theme
+        cur = s["theme"]
+        fam, _, mode = cur.rpartition("-")
+        for f, b in self.swatches.items():
+            if f == fam:
+                b.add_css_class("current")
+            else:
+                b.remove_css_class("current")
+        self.mode_btn.set_child(hbox(6, label(ICON["moon"] if mode == "dark" else ICON["sun"]),
+                                     label("Dark" if mode == "dark" else "Light")))
+        self.mode_btn.set_tooltip_text("Switch to light" if mode == "dark" else "Switch to dark")
+
+    # ---- actions
+    def toggle_wifi(self):
+        on = bool(self.app.cache.get("wifi") and self.app.cache["wifi"]["on"])
+        self.work(lambda: ok("nmcli", "radio", "wifi", "off" if on else "on"))
+
+    def toggle_bt(self):
+        on = bool(self.app.cache.get("bt") and self.app.cache["bt"]["on"])
+
+        def go():
+            if on:
+                ok("bluetoothctl", "power", "off")
+            else:
+                ok("rfkill", "unblock", "bluetooth")
+                ok("bluetoothctl", "power", "on")
+        self.work(go)
+
+    def toggle_night(self):
+        on = bool(self.app.cache.get("night"))
+
+        def go():
+            if on:
+                ok("hyprctl", "hyprsunset", "identity")
+                ok("pkill", "-x", "hyprsunset")
+            else:
+                spawn("hyprsunset", "-t", "4000")
+                GLib.usleep(400000)
+        self.work(go)
+
+    def toggle_dnd(self):
+        self.work(lambda: ok("makoctl", "mode", "-t", "do-not-disturb"))
+
+    def do_mute(self):
+        ok("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle")
+
+    def debounce(self, key, value, fn):
+        # Sliders send many values while dragging: apply the latest every 80 ms.
+        first = key not in self.pending
+        self.pending[key] = value
+        if first:
+            def fire():
+                v = self.pending.pop(key, None)
+                if v is not None:
+                    threading.Thread(target=fn, args=(v,), daemon=True).start()
+                return False
+            GLib.timeout_add(80, fire)
+
+    def on_volume(self, scale):
+        if self.updating:
+            return
+        self.debounce("vol", scale.get_value(), lambda v: (
+            ok("wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", f"{v / 100:.2f}"),
+            ok("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0")))
+
+    def on_bright(self, scale):
+        if self.updating:
+            return
+        self.debounce("bright", scale.get_value(),
+                      lambda v: ok("brightnessctl", "-q", "-c", "backlight", "set", f"{int(v)}%"))
+
+    def on_limit(self, switch, _param):
+        if self.updating:
+            return
+        want = "on" if switch.get_active() else "off"
+        self.work(lambda: ok("tile-battery-limit", want, timeout=60))
+
+    def set_theme(self, fam):
+        mode = self.app.cache.get("theme", "x-dark").rpartition("-")[2] or "dark"
+        self.work(lambda: ok("tile-theme", f"{fam}-{mode}"), recolor=True)
+
+
+# ------------------------------------------------------------------ app ---
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="se.stromen.tile.panel",
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+        self.cache = {}
+        self.held = False
+        self.css = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.load_css()
+
+    def load_css(self):
+        css_load(self.css, build_css())
+        return False
+
+    def do_command_line(self, cmdline):
+        args = cmdline.get_arguments()[1:]
+        arg = args[0] if args else "control"
+        say = getattr(cmdline, "print_literal", None) or (lambda t: print(t, end=""))
+        if arg in ("-h", "--help"):
+            say(__doc__.strip() + "\n")
+            return 0
+        if arg == "--daemon":
+            if not self.held:
+                self.hold()
+                self.held = True
+            return 0
+        if arg not in ("menu", "control"):
+            say(f"tile-panel: unknown option {arg}\n\n{__doc__.strip()}\n")
+            return 2
+        self.toggle(arg)
+        return 0
+
+    def toggle(self, mode):
+        if self.win is not None:
+            same = self.win.mode == mode
+            self.win.close()
+            self.win = None
+            if same:
+                return
+        self.load_css()
+        self.win = Panel(self, mode)
+        self.win.present()
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))
+TILE_EOF
+
+  cat > "$ROOT/usr/local/bin/tile-battery-limit" <<'TILE_EOF'
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tile-battery-limit — stop the battery from charging to 100%, which keeps it
+# healthy on a laptop that's plugged in most of the time.
+#   tile-battery-limit             is the limit on? (no root needed)
+#   tile-battery-limit on | off    turn it on or off
+#   tile-battery-limit restore     apply the saved setting again (run at login)
+#   tile-battery-limit --raw       "on <method>", "off <method>" or "unsupported"
+# Changing it needs root. The command asks for it through polkit itself; a
+# rule from Tile lets members of the wheel group do it without a password,
+# and only for this command.
+#
+# Methods, in the order they're tried:
+#   threshold     charge_control_end_threshold (ThinkPad, ASUS, Dell, ...): stops at 80%
+#   long-life     charge_types "Long_Life" (Lenovo IdeaPad, Yoga, Legion on newer kernels)
+#   conservation  ideapad_acpi conservation_mode (the same on older kernels)
+# Lenovo's conservation mode is a fixed firmware limit: about 80% on most
+# models, 60% on some.
+STATE=/var/lib/tile/battery-limit
+LIMIT=80
+SELF=/usr/local/bin/tile-battery-limit
+
+METHOD=""; FILE=""; START=""; TYPES=""
+detect() {
+  local b f
+  for b in /sys/class/power_supply/BAT*; do
+    [[ -e "$b/charge_control_end_threshold" ]] || continue
+    METHOD=threshold; FILE="$b/charge_control_end_threshold"
+    [[ -e "$b/charge_control_start_threshold" ]] && START="$b/charge_control_start_threshold"
+    [[ -e "$b/charge_types" ]] && TYPES="$b/charge_types"
+    return 0
+  done
+  for b in /sys/class/power_supply/BAT*; do
+    if [[ -e "$b/charge_types" ]] && grep -q 'Long_Life' "$b/charge_types"; then
+      METHOD=long-life; FILE="$b/charge_types"; return 0
+    fi
+  done
+  for f in /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode; do
+    [[ -e "$f" ]] || continue
+    METHOD=conservation; FILE="$f"; return 0
+  done
+  return 1
+}
+
+is_on() {
+  case "$METHOD" in
+    threshold)    (( $(cat "$FILE") <= 95 )) ;;
+    long-life)    grep -q '\[Long_Life\]' "$FILE" ;;
+    conservation) [[ "$(cat "$FILE")" == 1 ]] ;;
+  esac
+}
+
+apply() {   # apply on|off
+  case "$METHOD:$1" in
+    threshold:on)
+      # Some firmware wants "Custom" before it honours a threshold, and a start
+      # threshold above the end one is refused.
+      if [[ -n "$TYPES" ]] && grep -q 'Custom' "$TYPES"; then echo Custom > "$TYPES"; fi
+      if [[ -n "$START" ]] && (( $(cat "$START") >= LIMIT )); then echo $(( LIMIT - 5 )) > "$START"; fi
+      echo "$LIMIT" > "$FILE" ;;
+    threshold:off)
+      echo 100 > "$FILE"
+      if [[ -n "$TYPES" ]] && grep -q 'Standard' "$TYPES"; then echo Standard > "$TYPES"; fi ;;
+    long-life:on)     echo Long_Life > "$FILE" ;;
+    long-life:off)    echo Standard > "$FILE" ;;
+    conservation:on)  echo 1 > "$FILE" ;;
+    conservation:off) echo 0 > "$FILE" ;;
+  esac
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  status|--raw|on|off|restore) ;;
+  -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "usage: tile-battery-limit [on|off|restore|--raw]" >&2; exit 2 ;;
+esac
+
+if ! detect; then
+  [[ "$cmd" == --raw ]] && { echo unsupported; exit 0; }
+  [[ "$cmd" == restore ]] && exit 0
+  echo "This laptop has no charge limit the kernel can control."
+  exit 1
+fi
+
+case "$cmd" in
+  --raw)
+    if is_on; then echo "on $METHOD"; else echo "off $METHOD"; fi
+    exit 0 ;;
+  status)
+    if is_on; then echo "Battery limit: on ($METHOD)"; else echo "Battery limit: off ($METHOD)"; fi
+    exit 0 ;;
+esac
+
+# on / off / restore change the battery: get root through polkit.
+if (( EUID != 0 )); then
+  [[ "$cmd" == restore && ! -f "$STATE" ]] && exit 0
+  exec pkexec "$SELF" "$cmd"
+fi
+
+if [[ "$cmd" == restore ]]; then
+  [[ "$(cat "$STATE" 2>/dev/null)" == on ]] || exit 0
+  cmd=on
+fi
+apply "$cmd" || { echo "Couldn't change the battery limit." >&2; exit 1; }
+mkdir -p "${STATE%/*}"
+echo "$cmd" > "$STATE"
+if is_on; then echo "Battery limit: on"; else echo "Battery limit: off"; fi
+TILE_EOF
+
+  # Lets wheel users switch the battery limit without a password (that one
+  # command only); see tile-battery-limit.
+  mkdir -p "$ROOT/etc/polkit-1/rules.d"
+  cat > "$ROOT/etc/polkit-1/rules.d/50-tile.rules" <<'TILE_EOF'
+// Tile: members of the wheel group, at the computer in an active session,
+// may change the battery charge limit without a password. The rule covers
+// this one command only, and it accepts nothing but on, off and restore.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/local/bin/tile-battery-limit" &&
+        subject.local && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});
+TILE_EOF
+
   cat > $ROOT/usr/local/bin/tile-screenshot <<'EOF'
 #!/bin/bash
 dir="$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME/Pictures")/Screenshots"
@@ -1395,6 +2420,7 @@ draw() {
   line "${WH}Getting started${C0}"
   line "${CY}SUPER${C0}              App launcher            ${CY}SUPER + T${C0}      Themes"
   line "${CY}SUPER + Enter${C0}      Terminal                ${CY}SUPER + F1${C0}     Keyboard shortcuts"
+  line "${CY}Tile logo${C0}          Tile menu               ${CY}SUPER + I${C0}      Control panel"
   line "${CY}tile-update${C0}        Update the system       ${CY}tile-apps${C0}      Add or remove applications"
   line "${CY}tile-doctor${C0}        Check system health     ${CY}tile-kernel${C0}    Kernel status and choice"
   echo -e '\e[K'
@@ -2544,6 +3570,7 @@ SUPER + Scroll       Next / previous workspace
 SUPER + Mouse drag   Move window (right button: resize)
 SUPER + S            Scratchpad (hidden workspace)
 SUPER + C            Clipboard history
+SUPER + I            Control panel
 SUPER + T            Theme selector menu
 SUPER + Shift + T    Toggle Dark / Light for current theme
 Ctrl + Shift + Esc   System monitor (Mission Center)
@@ -2595,6 +3622,8 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("blueman-applet")
     hl.exec_cmd("wl-paste --type text --watch cliphist store")
     hl.exec_cmd("wl-paste --type image --watch cliphist store")
+    hl.exec_cmd("tile-panel --daemon")
+    hl.exec_cmd("tile-battery-limit restore")
     hl.exec_cmd("tile-welcome")
 end)
 
@@ -2700,6 +3729,7 @@ hl.bind(mainMod .. " + Return",    hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + B",         hl.dsp.exec_cmd(browser))
 hl.bind(mainMod .. " + E",         hl.dsp.exec_cmd(fileManager))
 hl.bind(mainMod .. " + C",         hl.dsp.exec_cmd("tile-clipboard"))
+hl.bind(mainMod .. " + I",         hl.dsp.exec_cmd("tile-panel control"))
 hl.bind(mainMod .. " + T",         hl.dsp.exec_cmd("tile-theme menu"))
 hl.bind(mainMod .. " + SHIFT + T", hl.dsp.exec_cmd("tile-theme toggle"))
 hl.bind("CTRL + SHIFT + Escape",   hl.dsp.exec_cmd("tile-sysmon"))
@@ -2775,7 +3805,7 @@ hl.window_rule({
 
 hl.window_rule({
     name  = "float-settings-tools",
-    match = { class = "^(org.pulseaudio.pavucontrol|pavucontrol|blueman-manager|nm-connection-editor|tile-welcome)$" },
+    match = { class = "^(org.pulseaudio.pavucontrol|pavucontrol|blueman-manager|nm-connection-editor|tile-welcome|tile-float|se.stromen.tile.panel)$" },
     float = true,
 })
 EOF
@@ -2825,8 +3855,8 @@ EOF
   } > "$S/hypr/hypridle.conf"
 
   # ---- Top bar (Waybar with live network traffic) ----------------------------
-  local right='"custom/updates", "tray", "pulseaudio", "network", "custom/theme", "custom/power"'
-  [[ "$IS_LAPTOP" == "yes" ]] && right='"custom/updates", "tray", "power-profiles-daemon", "pulseaudio", "network", "battery", "custom/theme", "custom/power"'
+  local right='"custom/updates", "tray", "pulseaudio", "network", "custom/control"'
+  [[ "$IS_LAPTOP" == "yes" ]] && right='"custom/updates", "tray", "power-profiles-daemon", "pulseaudio", "network", "battery", "custom/control"'
   cat > "$S/waybar/config.jsonc" <<EOF
 {
     "layer": "top",
@@ -2844,7 +3874,8 @@ EOF
     "image#logo": {
         "exec": "echo \"\$HOME/.config/waybar/logo.svg\"",
         "size": 16,
-        "on-click": "pkill fuzzel || fuzzel",
+        "on-click": "tile-panel menu",
+        "on-click-right": "pkill fuzzel || fuzzel",
         "tooltip": false
     },
     "hyprland/workspaces": {
@@ -2910,6 +3941,13 @@ EOF
         "format": "",
         "on-click": "tile-powermenu",
         "tooltip": false
+    },
+    "custom/control": {
+        "format": "󰒓",
+        "on-click": "tile-panel control",
+        "on-click-right": "tile-powermenu",
+        "tooltip": true,
+        "tooltip-format": "Control panel (SUPER+I)\nRight-click: power menu"
     }
 }
 EOF
@@ -2966,7 +4004,7 @@ window#waybar {
    shadows in the same colour add a strip above and below it, 3px narrower on
    each side. That leaves a 3x3 notch in every corner. */
 #image.logo, #workspaces, #clock, #tray, #pulseaudio, #network,
-#battery, #power-profiles-daemon, #custom-updates, #custom-theme, #custom-power {
+#battery, #power-profiles-daemon, #custom-updates, #custom-theme, #custom-power, #custom-control {
     background: mix(#${bg}, #${fg}, 0.07);
     border-radius: 0;
     margin: 3px 0;
@@ -3003,7 +4041,8 @@ window#waybar {
 #battery.warning:not(.charging) { color: #${yellow}; }
 #battery.critical:not(.charging) { color: #${red}; }
 
-#power-profiles-daemon, #custom-theme, #custom-power { padding: 0 12px; min-width: 16px; }
+#power-profiles-daemon, #custom-theme, #custom-power, #custom-control { padding: 0 12px; min-width: 16px; }
+#custom-control { color: #${accent}; }
 #power-profiles-daemon.performance { color: #${red}; }
 #power-profiles-daemon.balanced    { color: #${accent}; }
 #power-profiles-daemon.power-saver { color: #${green}; }
@@ -3076,6 +4115,9 @@ max-icon-size=48
 [urgency=high]
 border-color=#${red}
 default-timeout=0
+
+[mode=do-not-disturb]
+invisible=1
 EOF
 
     cat > "$S/kitty/themes/$id.conf" <<EOF
@@ -3491,7 +4533,7 @@ machine_setup() {
 SYS="${TILE_SYSROOT:-}"
 
 # Folders Tile owns on the system (replaced on update, old copy backed up).
-TILE_PREFIXES=(usr/local/bin usr/local/share/tile etc/greetd etc/dconf etc/skel etc/pacman.d/hooks usr/share/backgrounds/tile)
+TILE_PREFIXES=(usr/local/bin usr/local/share/tile etc/greetd etc/dconf etc/skel etc/pacman.d/hooks etc/polkit-1/rules.d usr/share/backgrounds/tile)
 # Files in ~/.config that tile-theme owns (theme symlinks, current theme, GTK
 # settings it edits). tile-update never touches them; "tile-theme init" does.
 THEME_OWNED=(waybar/style.css waybar/logo.svg kitty/theme.conf fuzzel/fuzzel.ini mako/config
@@ -4551,7 +5593,7 @@ NEXT=(
   "2. Type your encryption key at the boot prompt"
   "3. Log in as '$USERNAME' on the Tile login screen"
   "4. SUPER+T: Theme menu | SUPER+Shift+T: Dark/Light toggle"
-  "5. Wi-Fi: click the network icon in the tray (top right)"
+  "5. Wi-Fi, sound, battery: SUPER+I opens the control panel"
   "6. Keep everything up to date: tile-update"
   "7. Apps: tile-apps  |  Encrypted DNS: tile-dns"
 )
