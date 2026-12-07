@@ -8,7 +8,7 @@ An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch 
 
 It's mostly tailored to my own machines, but it's easy to adapt. Everything lives in one bash file: the installer, the updater, every config file, all ten themes, the app catalog and the wallpaper generator.
 
-Is it a distro? Borderline. It's one bash script with ambitions.
+Is it a distro? Borderline. It's one bash script with ambitions :)
 
 ```bash
 curl -LO https://arch.stromen.se/tile.sh
