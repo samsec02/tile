@@ -23,7 +23,7 @@ bash tile.sh
 ```
 
 > [!NOTE]
-> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine and real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
+> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine but not yet on much real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
 
 > [!WARNING]
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
@@ -495,9 +495,15 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 ## Notes
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
-- **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -x tile.sh.minisig -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
+- **Fresh installs from the Arch ISO aren't verified automatically**, because it has no copy of the release key. The Tile ISO verifies `tile.sh` before running it. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -x tile.sh.minisig -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
 - **Zotero and VS Code** on Flathub are community repackages, not official builds. **Tor Browser** installs the Tor Project's launcher, which downloads and verifies Tor Browser on first start.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Displays** run at the highest refresh rate they offer (`mode = "highrr"` in `~/.config/hypr/hyprland.lua`), at scale 1. Change the scale with `tile-scaling`. For an exact mode or position per screen, add an `hl.monitor({ output = "DP-1", mode = "2560x1440@165", ... })` rule there; `hyprctl monitors` lists the names and modes.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
+
+## License
+
+Tile is released under the [MIT License](LICENSE). The Arch Linux packages it installs, and those on the Tile ISO, keep their own licenses.
+
+Tile is an independent project based on Arch Linux. It is not affiliated with or endorsed by the Arch Linux project. Arch Linux is a trademark of its respective owners.
