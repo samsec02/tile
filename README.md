@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/tile_logo.svg" width="120" alt="Tile logo">
+  <img src="screenshots/tile-logo.svg" width="120" alt="Tile logo">
 </p>
 
 # Tile
@@ -23,7 +23,7 @@ bash tile.sh
 ```
 
 > [!NOTE]
-> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine but not yet on much real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
+> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine and real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
 
 > [!WARNING]
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
