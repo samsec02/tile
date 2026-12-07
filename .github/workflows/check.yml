@@ -35,8 +35,10 @@ jobs:
           key=$(sed -n 's/^TILE_PUBKEY="\(.*\)"$/\1/p' tile.sh)
           [ -n "$key" ] || { echo "::error::TILE_PUBKEY in tile.sh is empty"; exit 1; }
           [ -f tile.sh.minisig ] || { echo "::error::tile.sh.minisig is missing. Sign the published tile.sh (minisign -Sm tile.sh) and upload the .minisig."; exit 1; }
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
-          minisign -V -P "$key" -m tile.sh -x tile.sh.minisig || {
+          # Verified with Arch's minisign (2.x, post-quantum SLH-DSA keys), the same
+          # version Tile machines use. Ubuntu's minisign is older and can't read these keys.
+          docker run --rm -v "$PWD:/w" -w /w archlinux:latest bash -c \
+            'pacman -Sy --noconfirm --needed minisign >/dev/null 2>&1 && minisign -v && minisign -V -P "$1" -m tile.sh -x tile.sh.minisig' _ "$key" || {
             echo "::error::tile.sh.minisig doesn't match this tile.sh yet. Expected right after uploading a new tile.sh: sign the published file and upload tile.sh.minisig, and the next run passes. Until then, installed machines refuse the update."
             exit 1
           }
