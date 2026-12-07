@@ -22,7 +22,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.8"
+VERSION="3.8.1"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -1641,8 +1641,16 @@ if command -v checkupdates >/dev/null; then
   pkgs=$(checkupdates 2>/dev/null | grep -c .)
 fi
 if command -v flatpak >/dev/null; then
-  flats=$( { flatpak remote-ls --updates --system --columns=application 2>/dev/null
-             flatpak remote-ls --updates --user --columns=application 2>/dev/null; } | grep -c .)
+  # OCI remotes (apps served from a container registry) are skipped: for them
+  # "remote-ls --updates" always reports an update, because the installed copy
+  # is converted locally and never has the registry's commit ID. "flatpak
+  # update" handles them correctly, and tile-update still updates them.
+  oci=$( { flatpak remotes --system --columns=name,url 2>/dev/null
+           flatpak remotes --user --columns=name,url 2>/dev/null; } | awk '$2 ~ /^oci\+/ { print $1 }' | sort -u)
+  flats=$( { flatpak remote-ls --updates --system --columns=application,origin 2>/dev/null
+             flatpak remote-ls --updates --user --columns=application,origin 2>/dev/null; } |
+           awk -v skip="$(echo $oci)" 'BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 }
+                                       NF && !($2 in s) { c++ } END { print c + 0 }')
 fi
 have=$(grep -m1 -oP '^VERSION="\K[0-9.]+(?="$)' "$LOCAL" 2>/dev/null)
 pub=$(curl -fsL --proto '=https' --tlsv1.2 --max-time 15 -r 0-4095 "$URL" 2>/dev/null |
