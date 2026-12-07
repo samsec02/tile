@@ -24,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.9"
+VERSION="3.9.1"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
