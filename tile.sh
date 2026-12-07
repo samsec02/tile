@@ -24,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.9.1"
+VERSION="3.9.3"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -1401,15 +1401,15 @@ def theme_families():
     return out
 
 
-# Plain square boxes in the theme's colours (no outlines or corner tricks).
+# Square boxes in the theme's colours, with an accent border like the windows.
 CSS = Template("""
 window.tile-backdrop, window.tile-backdrop > box { background: transparent; }
-.frame { margin: 4px 0 16px; }
+.frame { margin: 4px 0; }
 .panel {
-    background: #$BG;
+    background: #$PILL;
     color: #$FG;
     padding: 14px;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+    border: 2px solid #$ACCENT;
     font-family: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", monospace;
     font-size: 13px;
 }
@@ -1435,7 +1435,7 @@ button {
 .powerbtn { padding: 8px 0; font-size: 16px; }
 .powerbtn.confirm { background: #$RED; color: #$BG; }
 .swatch { min-width: 26px; min-height: 18px; }
-.swatch.current { box-shadow: inset 0 0 0 2px #$FG; }
+.swatch.current { box-shadow: inset 0 0 0 2px #$PILL, inset 0 0 0 4px #$FG; }
 .section { margin-top: 4px; }
 
 scale { padding: 0; margin: 0 4px; }
@@ -1462,8 +1462,9 @@ switch image { color: transparent; }
 def build_css():
     t = read_theme()
     vals = {k: t.get(k, FALLBACK[k]) for k in FALLBACK if k != "MODE"}
-    vals["SURFACE"] = mix(vals["BG"], vals["FG"], 0.08)
-    vals["HOVER"] = mix(vals["BG"], vals["FG"], 0.16)
+    vals["PILL"] = mix(vals["BG"], vals["FG"], 0.07)      # the same colour as the bar's modules
+    vals["SURFACE"] = mix(vals["BG"], vals["FG"], 0.14)   # tiles, sliders and buttons on it
+    vals["HOVER"] = mix(vals["BG"], vals["FG"], 0.22)
     vals["ONDIM"] = mix(vals["ACCENT"], vals["BG"], 0.65)
     swatches = "".join(f".swatch-{fam} {{ background: #{accent}; }}\n" for fam, _, accent in theme_families())
     return CSS.substitute(vals) + swatches
