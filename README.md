@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/tile-logo.svg" width="120" alt="Tile logo">
+  <img src="screenshots/tile_logo.svg" width="120" alt="Tile logo">
 </p>
 
 # Tile
@@ -21,6 +21,9 @@ bash tile.sh
 curl -LO https://raw.githubusercontent.com/samsec02/tile/main/tile.sh
 bash tile.sh
 ```
+
+> [!NOTE]
+> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine but not yet on much real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
 
 > [!WARNING]
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
@@ -206,7 +209,7 @@ These are mostly started by keyboard shortcuts, but you can run them from a term
 ## Requirements
 
 - A UEFI machine (no Legacy/CSM boot)
-- The official [Arch Linux ISO](https://archlinux.org/download/)
+- The official [Arch Linux ISO](https://archlinux.org/download/), or the [Tile ISO](https://github.com/samsec02/tile/releases) (experimental)
 - An internet connection. For Wi-Fi on the ISO, run `iwctl` → `station wlan0 connect "Network name"`
 
 ## Install
@@ -237,6 +240,25 @@ It shows the full plan and only starts after you type `ERASE`. Passwords go to `
 ![A finished install, ready to reboot](screenshots/post-reboot.png)
 
 Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
+
+### From the Tile ISO (experimental)
+
+The Tile ISO is the official Arch ISO with Tile built in. Download it from [Releases](https://github.com/samsec02/tile/releases), write it to a USB stick, and boot from it:
+
+```bash
+sudo dd if=tile-YYYY.MM.DD-x86_64.iso of=/dev/sdX bs=4M status=progress oflag=sync
+```
+
+After it boots, connect to the internet (Ethernet connects by itself; for Wi-Fi, use `iwctl`) and type `tile`. The command downloads the newest `tile.sh`, checks its signature against the release key built into the ISO, and starts the same installer as above. If the download fails or doesn't pass the check, the copy on the ISO is used instead. The installed system is identical either way.
+
+To verify the ISO before writing it:
+
+```bash
+sha256sum -c tile-YYYY.MM.DD-x86_64.iso.sha256
+minisign -Vm tile-YYYY.MM.DD-x86_64.iso -x tile-YYYY.MM.DD-x86_64.iso.minisig -P U0wCeYkXeDpKI3rNOtWq2tIabzWa1DS7uv9kISL2BXacWjFQ0Wt+VlbL
+```
+
+The ISO is new and marked as a pre-release. If it gives you trouble, the official Arch ISO with the `curl` method above always works.
 
 ### First boot
 
