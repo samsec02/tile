@@ -22,6 +22,9 @@ curl -LO https://raw.githubusercontent.com/samsec02/tile/main/tile.sh
 bash tile.sh
 ```
 
+> [!NOTE]
+> **New: the Tile ISO (experimental).** A bootable installer is also available from [Releases](https://github.com/samsec02/tile/releases). Boot it, connect to the internet and type `tile`. It's an early pre-release, tested in a virtual machine but not yet on much real hardware. See [From the Tile ISO](#from-the-tile-iso-experimental).
+
 > [!WARNING]
 > Tile erases the **entire** drive you pick. Back up anything you want to keep first.
 > This is a hobby project, so expect the occasional rough edge.
@@ -47,6 +50,7 @@ Five colour families, each in a dark and a light variant. `SUPER + T` opens the 
 - **Boot**: systemd-boot with a systemd-based initramfs that asks for the disk passphrase
 - **Kernel**: Arch's own, or CachyOS's low-latency kernel with Arch's kept as a backup boot entry
 - **Desktop**: Hyprland (Lua config), Waybar with pixel-cornered modules to match the logo, fuzzel, mako, hyprlock, hypridle
+- **Tile menu and control plane**: click the logo for the Tile menu; `Super + I` opens a control plane with Wi-Fi, Bluetooth, volume, brightness, night light, do not disturb, power mode, the battery charge limit and the theme
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
 - **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 34 Flathub apps
@@ -188,6 +192,43 @@ tile-theme nordic-light   # switch directly
 
 Themes: `tokyo-dark`, `tokyo-light`, `matcha-dark`, `matcha-light`, `sunset-dark`, `sunset-light`, `nordic-dark`, `nordic-light`, `rose-dark`, `rose-light`.
 
+### `tile-panel`: Tile menu and control plane
+
+```bash
+tile-panel menu       # the Tile menu (click the logo in the bar)
+tile-panel control    # the control plane (Super + I, or the button at the right end of the bar)
+```
+
+The **Tile menu** opens under the logo: About this computer, Control plane, Apps, Check for updates, Health check, Change theme, Keyboard shortcuts, then Lock, Sleep, Log out, Restart and Shut down. Log out, Restart and Shut down ask for a second click, so a slip doesn't end your session.
+
+The **control plane** opens at the right side of the bar:
+
+- **Quick toggles:** Wi-Fi, Bluetooth, night light and do not disturb. The `›` next to Wi-Fi and Bluetooth opens their settings (`nmtui`, Blueman).
+- **Sliders:** volume (click the icon to mute; `›` opens pavucontrol) and screen brightness on laptops.
+- **Power mode:** power saver, balanced or performance, on machines with power-profiles-daemon.
+- **Battery:** charge level, and **Limit charge to 80%** on laptops that support it.
+- **Theme:** the five colour families, and dark or light.
+- **Power:** lock, sleep, log out, restart and shut down.
+
+It only shows what the machine has: no Wi-Fi toggle on a desktop without Wi-Fi, no brightness without a built-in screen, no battery section without a battery. It follows the current theme's colours, and Escape or a click outside closes it.
+
+### `tile-battery-limit`: keep the battery healthy
+
+```bash
+tile-battery-limit           # is the limit on?
+tile-battery-limit on        # stop charging at 80%
+tile-battery-limit off       # charge to 100% again
+```
+
+A battery that sits at 100% while plugged in wears out faster. With the limit on, charging stops early. The control plane switch does the same thing.
+
+| Laptop | How | Stops at |
+|---|---|---|
+| ThinkPad, ASUS, Dell and others with a charge threshold | `charge_control_end_threshold` | 80% |
+| Lenovo IdeaPad, Yoga, Legion | conservation mode (`charge_types` = Long Life, or `conservation_mode` on older kernels) | about 80%, or 60% on some models; the firmware decides |
+
+Changing the limit needs root. A polkit rule from Tile lets members of the `wheel` group run this one command without a password; it accepts only `on`, `off` and `restore`. The setting is saved and applied again at every login.
+
 ### Desktop helpers
 
 These are mostly started by keyboard shortcuts, but you can run them from a terminal too.
@@ -206,7 +247,7 @@ These are mostly started by keyboard shortcuts, but you can run them from a term
 ## Requirements
 
 - A UEFI machine (no Legacy/CSM boot)
-- The official [Arch Linux ISO](https://archlinux.org/download/)
+- The official [Arch Linux ISO](https://archlinux.org/download/), or the [Tile ISO](https://github.com/samsec02/tile/releases) (experimental)
 - An internet connection. For Wi-Fi on the ISO, run `iwctl` → `station wlan0 connect "Network name"`
 
 ## Install
@@ -238,6 +279,25 @@ It shows the full plan and only starts after you type `ERASE`. Passwords go to `
 
 Don't pipe it into bash (`curl … | bash`). The installer asks questions, and those need your keyboard.
 
+### From the Tile ISO (experimental)
+
+The Tile ISO is the official Arch ISO with Tile built in. Download it from [Releases](https://github.com/samsec02/tile/releases), write it to a USB stick, and boot from it:
+
+```bash
+sudo dd if=tile-YYYY.MM.DD-x86_64.iso of=/dev/sdX bs=4M status=progress oflag=sync
+```
+
+After it boots, connect to the internet (Ethernet connects by itself; for Wi-Fi, use `iwctl`) and type `tile`. The command downloads the newest `tile.sh`, checks its signature against the release key built into the ISO, and starts the same installer as above. If the download fails or doesn't pass the check, the copy on the ISO is used instead. The installed system is identical either way.
+
+To verify the ISO before writing it:
+
+```bash
+sha256sum -c tile-YYYY.MM.DD-x86_64.iso.sha256
+minisign -Vm tile-YYYY.MM.DD-x86_64.iso -x tile-YYYY.MM.DD-x86_64.iso.minisig -P U0wCeYkXeDpKI3rNOtWq2tIabzWa1DS7uv9kISL2BXacWjFQ0Wt+VlbL
+```
+
+The ISO is new and marked as a pre-release. If it gives you trouble, the official Arch ISO with the `curl` method above always works.
+
 ### First boot
 
 After the reboot, unlock the disk and log in. A small **Welcome to Tile** window opens on the first login, once per user.
@@ -260,6 +320,8 @@ Closing the window doesn't stop anything; the installs keep running in the backg
 | `Super + Arrows` | Move focus (`+ Shift` moves the window) |
 | `Super + 1–0` | Switch workspace (`+ Shift` sends the window there) |
 | `Super + S` | Scratchpad (a hidden workspace) |
+| Click the Tile logo | Tile menu (right-click: app launcher) |
+| `Super + I` | Control plane |
 | `Super + T` | Theme menu |
 | `Super + Shift + T` | Switch between dark and light |
 | `Super + C` | Clipboard history |
@@ -473,7 +535,7 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 ## Notes
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
-- **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -x tile.sh.minisig -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
+- **Fresh installs from the Arch ISO aren't verified automatically**, because it has no copy of the release key. The Tile ISO verifies `tile.sh` before running it. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -x tile.sh.minisig -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
 - **Zotero and VS Code** on Flathub are community repackages, not official builds. **Tor Browser** installs the Tor Project's launcher, which downloads and verifies Tor Browser on first start.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
 - **Displays** run at the highest refresh rate they offer (`mode = "highrr"` in `~/.config/hypr/hyprland.lua`), at scale 1. Change the scale with `tile-scaling`. For an exact mode or position per screen, add an `hl.monitor({ output = "DP-1", mode = "2560x1440@165", ... })` rule there; `hyprctl monitors` lists the names and modes.
@@ -482,6 +544,6 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 
 ## License
 
-Tile is released under the [MIT License](LICENSE). The Arch Linux packages it installs keep their own licenses.
+Tile is released under the [MIT License](LICENSE). The Arch Linux packages it installs, and those on the Tile ISO, keep their own licenses.
 
 Tile is an independent project based on Arch Linux. It is not affiliated with or endorsed by the Arch Linux project. Arch Linux is a trademark of its respective owners.
