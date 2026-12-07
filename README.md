@@ -30,7 +30,7 @@ bash tile.sh
 
 ## Theme screenshots
 
-Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together.
+Five colour families, each in a dark and a light variant. `SUPER + T` opens the theme menu, `SUPER + SHIFT + T` switches between dark and light. The bar, borders, terminal and wallpaper all change together, and so does the Tile logo in the top-left corner of the bar.
 
 | Theme | Dark | Light |
 |---|---|---|
@@ -46,14 +46,14 @@ Five colour families, each in a dark and a light variant. `SUPER + T` opens the 
 - **Snapshots** (optional): snapper + snap-pac, one before and after every pacman transaction
 - **Boot**: systemd-boot with a systemd-based initramfs that asks for the disk passphrase
 - **Kernel**: Arch's own, or CachyOS's low-latency kernel with Arch's kept as a backup boot entry
-- **Desktop**: Hyprland (Lua config), Waybar, fuzzel, mako, hyprlock, hypridle
+- **Desktop**: Hyprland (Lua config), Waybar with pixel-cornered modules to match the logo, fuzzel, mako, hyprlock, hypridle
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
 - **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 34 Flathub apps
 - **Welcome window**: opens on the first login and shows the app installs until they're done
 - **Secure DNS** (optional): encrypted DNS over TLS via Cloudflare, AdGuard DNS or Quad9
 - **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
-- **Signed updates**: `tile-update` updates the system, the apps and Tile itself, and only runs releases signed with the release key
+- **Signed updates**: `tile-update` updates the system, the apps and Tile itself, and only runs releases signed with the post-quantum release key
 
 ## Commands
 
@@ -153,6 +153,18 @@ tilefetch --no-logo
 ```
 
 A neofetch-style overview in the colours of the active theme: the Tile logo next to the OS, kernel (Arch or CachyOS), uptime, packages, desktop and theme, CPU, GPUs, memory and disk usage with meters, each display's resolution and refresh rate, the battery, DNS and the security setup. It only reads, and needs no root.
+
+### `tile-scaling`: make things bigger
+
+```bash
+tile-scaling              # pick a screen and a scale from a menu
+tile-scaling 1.25         # set the scale of the only (or first) screen
+tile-scaling eDP-1 1.6    # set the scale of one screen
+tile-scaling --status     # screens, pixel density and a suggested scale
+tile-scaling reset        # every screen back to 1
+```
+
+Every screen starts at scale 1. Dense laptop panels, like 2560×1600 on 16 inches, usually look better at 1.25 to 1.6. The menu only offers scales that come out in whole pixels for that screen, shows what each one looks like (for example "looks like 1920x1200"), and marks a suggestion based on the screen's pixel density. The choice is saved in `~/.config/tile/scaling` and applied by Hyprland at every start, so `hyprland.lua` stays untouched.
 
 ### `tile-kernel`: choose the kernel
 
@@ -333,6 +345,7 @@ Each `tile-` command exists because doing the same thing by hand was annoying, e
 - **`tile-kernel`**: switching kernels involves a repository, a key, packages and boot entries. One command does all of it, and undoes all of it.
 - **`tile-doctor`**: when something feels off, there should be one place to look first, and it should tell you the fix, not just the problem.
 - **`tile-theme`**: ten themes are only fun if switching is instant, so the bar, borders, terminal and wallpaper change together.
+- **`tile-scaling`**: the right scale depends on the screen, and editing monitor rules by hand means looking up names and valid values. A menu with only the values that work is quicker.
 - **`tile-hardware`** (`tilefetch`): every Linux setup needs a fetch. This one shows what Tile actually set up: kernel, displays at their real refresh rate, encryption and DNS.
 - **`tile-update-check`**: powers the update badge, so you see waiting updates without having to remember to check.
 
@@ -449,7 +462,7 @@ The settings at the top of `tile.sh` cover the default time zone and keyboard la
 
 ### How releases work
 
-Every release is signed. A release is a `tile.sh` with a higher `VERSION`, plus a matching signature file, `tile.sh.minisig`, made with `minisign -Sm tile.sh`. The secret key that creates the signature never goes into the repository. Both files are published together.
+Every release is signed. A release is a `tile.sh` with a higher `VERSION`, plus a matching signature file, `tile.sh.minisig`, made with `minisign -Sm tile.sh -x tile.sh.minisig`. Since 3.8 the release key is a post-quantum **SLH-DSA** key (minisign 2.x), a hash-based signature scheme that stays secure even against future quantum computers. Verifying needs minisign 2.0 or newer, which every Tile machine gets through `pacman -Syu`. The secret key that creates the signature never goes into the repository. Both files are published together.
 
 Installed machines pick up a release on their next `tile-update`. A change without a version bump only reaches fresh installs, and a `tile.sh` without a matching signature is refused.
 
@@ -460,9 +473,9 @@ The public half of the release key is `TILE_PUBKEY` in `tile.sh`. A fork needs i
 ## Notes
 
 - **Secure Boot** isn't supported. Turn it off in your firmware settings.
-- **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
+- **Fresh installs aren't verified automatically.** The Arch ISO has no copy of the release key. To check by hand, run `pacman -Sy minisign` on the ISO, then `minisign -Vm tile.sh -x tile.sh.minisig -P <public key>`, with the key taken from `TILE_PUBKEY` in this repository.
 - **Zotero and VS Code** on Flathub are community repackages, not official builds. **Tor Browser** installs the Tor Project's launcher, which downloads and verifies Tor Browser on first start.
 - **Testing in VMware**: set the firmware to UEFI, turn off Secure Boot and turn on "Accelerate 3D graphics". kitty needs OpenGL 3.3, which some VMs don't provide; a CPU-drawn terminal like `foot` works there.
-- **Displays** run at the highest refresh rate they offer (`mode = "highrr"` in `~/.config/hypr/hyprland.lua`). For an exact mode or position per screen, add an `hl.monitor({ output = "DP-1", mode = "2560x1440@165", ... })` rule there; `hyprctl monitors` lists the names and modes.
+- **Displays** run at the highest refresh rate they offer (`mode = "highrr"` in `~/.config/hypr/hyprland.lua`), at scale 1. Change the scale with `tile-scaling`. For an exact mode or position per screen, add an `hl.monitor({ output = "DP-1", mode = "2560x1440@165", ... })` rule there; `hyprctl monitors` lists the names and modes.
 - **Slow first-boot downloads**: Flathub is served through a CDN, and sometimes a slow route gets picked. `sudo systemctl restart flatpak-firstboot` reconnects and carries on where it stopped.
 - **Logs**: the install log is in `/var/log/arch-install.log`, and the `tile-update` log is in `~/.local/state/tile/tile.log`.
