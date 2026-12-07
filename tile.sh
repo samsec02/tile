@@ -1240,14 +1240,14 @@ case "$choice" in
 esac
 EOF
 
-  # The Tile menu (click the logo) and the control panel: one small GTK app.
+  # The Tile menu (click the logo) and the control plane: one small GTK app.
   cat > "$ROOT/usr/local/bin/tile-panel" <<'TILE_EOF'
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""tile-panel: the Tile menu and the control panel.
+"""tile-panel: the Tile menu and the control plane.
 
   tile-panel menu       the Tile menu, under the logo in the top-left corner
-  tile-panel control    the control panel, in the top-right corner
+  tile-panel control    the control plane, in the top-right corner
   tile-panel --daemon   stay in the background (Hyprland starts this at login)
 
 Asking for the panel that is already open closes it, so the bar buttons work
@@ -1401,23 +1401,15 @@ def theme_families():
     return out
 
 
-# Pixel corners like the Tile logo and the bar: a square box with two shadows
-# in the same colour, above and below and N px narrower on each side, which
-# leaves an N x N notch in every corner.
+# Plain square boxes in the theme's colours (no outlines or corner tricks).
 CSS = Template("""
 window.tile-backdrop, window.tile-backdrop > box { background: transparent; }
-.frame {
-    background: #$ACCENT;
-    padding: 2px;
-    margin: 4px 0;
-    box-shadow: 0 -8px 0 -4px #$ACCENT, 0 8px 0 -4px #$ACCENT;
-}
+.frame { margin: 4px 0 16px; }
 .panel {
     background: #$BG;
     color: #$FG;
     padding: 14px;
-    box-shadow: 0 -4px 0 -2px #$BG, 0 4px 0 -2px #$BG;
-    margin: 2px 0;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
     font-family: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", monospace;
     font-size: 13px;
 }
@@ -1433,21 +1425,17 @@ button {
     color: inherit; padding: 0; margin: 0; min-height: 0; min-width: 0;
     border-radius: 0; text-shadow: none; -gtk-icon-shadow: none;
 }
-.tile, .chip, .powerbtn {
-    background: #$SURFACE;
-    box-shadow: 0 -6px 0 -3px #$SURFACE, 0 6px 0 -3px #$SURFACE;
-    margin: 3px 0;
-}
+.tile, .chip, .powerbtn { background: #$SURFACE; }
 .tile { padding: 8px 10px; }
-.tile:hover, .chip:hover, .powerbtn:hover { background: #$HOVER; box-shadow: 0 -6px 0 -3px #$HOVER, 0 6px 0 -3px #$HOVER; }
-.tile.on, .chip.on { background: #$ACCENT; color: #$BG; box-shadow: 0 -6px 0 -3px #$ACCENT, 0 6px 0 -3px #$ACCENT; }
+.tile:hover, .chip:hover, .powerbtn:hover { background: #$HOVER; }
+.tile.on, .chip.on { background: #$ACCENT; color: #$BG; }
 .tile.on .dim, .chip.on .dim { color: #$ONDIM; }
 .more { padding: 0 4px 0 10px; color: inherit; }
 .chip { padding: 6px 10px; }
 .powerbtn { padding: 8px 0; font-size: 16px; }
-.powerbtn.confirm { background: #$RED; color: #$BG; box-shadow: 0 -6px 0 -3px #$RED, 0 6px 0 -3px #$RED; }
-.swatch { min-width: 26px; min-height: 18px; margin: 3px 0; }
-.swatch.current { box-shadow: 0 0 0 2px #$BG, 0 0 0 4px #$FG; }
+.powerbtn.confirm { background: #$RED; color: #$BG; }
+.swatch { min-width: 26px; min-height: 18px; }
+.swatch.current { box-shadow: inset 0 0 0 2px #$FG; }
 .section { margin-top: 4px; }
 
 scale { padding: 0; margin: 0 4px; }
@@ -1498,7 +1486,7 @@ def sysread(path):
 
 
 def collect():
-    """Read everything the control panel shows. Runs in a worker thread."""
+    """Read everything the control plane shows. Runs in a worker thread."""
     s = {}
 
     # Wi-Fi (only if the machine has a Wi-Fi device)
@@ -1689,7 +1677,7 @@ class Panel(Gtk.ApplicationWindow):
             self.frame.set_hexpand(True)
             self.frame.set_margin_start(8)
             self.frame.set_margin_end(8)
-            self.frame.set_margin_top(4)
+            self.frame.set_margin_top(2)
             root.append(self.frame)
             click = Gtk.GestureClick()
             click.connect("pressed", self.on_backdrop)
@@ -1770,7 +1758,7 @@ class Panel(Gtk.ApplicationWindow):
 
         item(ICON["info"], "About this computer", "",
              lambda: in_terminal("About this computer", "tile-hardware", hold=True))
-        item(ICON["panel"], "Control panel", "Super+I", lambda: self.app.toggle("control"))
+        item(ICON["panel"], "Control plane", "Super+I", lambda: self.app.toggle("control"))
         sep()
         item(ICON["apps"], "Apps…", "", lambda: in_terminal("Tile apps", "tile-apps"))
         item(ICON["update"], "Check for updates…", "",
@@ -1785,7 +1773,7 @@ class Panel(Gtk.ApplicationWindow):
         item(ICON["restart"], "Restart…", "", lambda: spawn("systemctl", "reboot"), confirm=True)
         item(ICON["power"], "Shut down…", "", lambda: spawn("systemctl", "poweroff"), confirm=True)
 
-    # --------------------------------------------------- control panel --
+    # --------------------------------------------------- control plane --
     def build_control(self):
         p = self.panel
 
@@ -2097,6 +2085,10 @@ class App(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
         self.load_css()
+        # Recolour as soon as the theme changes, also while a panel is open.
+        state = Gio.File.new_for_path(f"{CFG}/tile/theme")
+        self.theme_watch = state.monitor_file(Gio.FileMonitorFlags.NONE, None)
+        self.theme_watch.connect("changed", lambda *_: GLib.timeout_add(150, self.load_css))
 
     def load_css(self):
         css_load(self.css, build_css())
@@ -2420,7 +2412,7 @@ draw() {
   line "${WH}Getting started${C0}"
   line "${CY}SUPER${C0}              App launcher            ${CY}SUPER + T${C0}      Themes"
   line "${CY}SUPER + Enter${C0}      Terminal                ${CY}SUPER + F1${C0}     Keyboard shortcuts"
-  line "${CY}Tile logo${C0}          Tile menu               ${CY}SUPER + I${C0}      Control panel"
+  line "${CY}Tile logo${C0}          Tile menu               ${CY}SUPER + I${C0}      Control plane"
   line "${CY}tile-update${C0}        Update the system       ${CY}tile-apps${C0}      Add or remove applications"
   line "${CY}tile-doctor${C0}        Check system health     ${CY}tile-kernel${C0}    Kernel status and choice"
   echo -e '\e[K'
@@ -3570,7 +3562,7 @@ SUPER + Scroll       Next / previous workspace
 SUPER + Mouse drag   Move window (right button: resize)
 SUPER + S            Scratchpad (hidden workspace)
 SUPER + C            Clipboard history
-SUPER + I            Control panel
+SUPER + I            Control plane
 SUPER + T            Theme selector menu
 SUPER + Shift + T    Toggle Dark / Light for current theme
 Ctrl + Shift + Esc   System monitor (Mission Center)
@@ -3947,7 +3939,7 @@ EOF
         "on-click": "tile-panel control",
         "on-click-right": "tile-powermenu",
         "tooltip": true,
-        "tooltip-format": "Control panel (SUPER+I)\nRight-click: power menu"
+        "tooltip-format": "Control plane (SUPER+I)\nRight-click: power menu"
     }
 }
 EOF
@@ -5593,7 +5585,7 @@ NEXT=(
   "2. Type your encryption key at the boot prompt"
   "3. Log in as '$USERNAME' on the Tile login screen"
   "4. SUPER+T: Theme menu | SUPER+Shift+T: Dark/Light toggle"
-  "5. Wi-Fi, sound, battery: SUPER+I opens the control panel"
+  "5. Wi-Fi, sound, battery: SUPER+I opens the control plane"
   "6. Keep everything up to date: tile-update"
   "7. Apps: tile-apps  |  Encrypted DNS: tile-dns"
 )
