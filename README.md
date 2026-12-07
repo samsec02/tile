@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/tile-logo.svg" width="120" alt="Tile logo">
+  <img src="screenshots/tile_logo.svg" width="120" alt="Tile logo">
 </p>
 
 # Tile
@@ -255,6 +255,86 @@ Closing the window doesn't stop anything; the installs keep running in the backg
 | `Print` | Screenshot of an area |
 | `Ctrl + Shift + Esc` | System monitor (Mission Center) |
 | `Super + F1` | All shortcuts |
+
+## Design choices
+
+Why Tile is built the way it is.
+
+### Why Tile?
+
+I got tired of setting up my machines by hand, the same way, every time. The plan was a simple install script. It turned out to be a lot more fun than I thought, one feature led to the next, and here we are.
+
+### Why one file?
+
+Everything is in `tile.sh`: the installer, the updater, every config, every theme and the wallpaper generator. On the Arch ISO there's nothing else to download, so one `curl` is enough. One file is also easy to audit: what you read is exactly what runs. And one signature covers the whole thing, so a signed release can't be half-updated or mixed with files from another version. The trade-off is a long script, which is why it's split into clearly marked sections, and why the tables at the top (apps, themes, DNS, keyboards) are where most changes happen.
+
+### Why Arch?
+
+Arch is bleeding edge: new kernels, drivers and desktop releases arrive within days, which matters for new hardware and for Hyprland, which moves fast. It's also built from the ground up by you, not by someone else. Nothing is installed that you didn't ask for, so every package on a Tile system is there for a reason, and all of it can be changed.
+
+### Why Hyprland?
+
+To me, tiling is the future of the desktop. Windows never overlap, and you never spend time dragging them around or hunting for one behind another: the computer arranges them for you, and keyboard shortcuts move between them. Hyprland does this with smooth animations and a modern Wayland base, so it doesn't feel like a trade-off against a traditional desktop.
+
+### Why Btrfs?
+
+- **Snapshots.** Btrfs is copy-on-write, so a snapshot of the whole system is instant and initially takes no space. That's what makes snapshots before and after every update practical.
+- **Subvolumes instead of partitions.** `/`, `/home`, the logs and the package cache are separate subvolumes, so they can be snapshotted and managed separately, but they share the free space. No partition is ever too small.
+- **Transparent compression.** zstd compresses data as it's written. It saves space and often speeds up reads, because less data has to come off the disk.
+- **Checksums.** Every block is checksummed, so silent corruption is detected instead of quietly spreading.
+
+### Why encryption by default?
+
+Full-disk encryption (LUKS2) is a small thing that protects a lot. If a laptop is stolen, or a drive is sold, sent for repair or thrown away, the data on it is unreadable without the passphrase. On any modern CPU the cost is one passphrase at boot and no noticeable slowdown. It doesn't protect a running, unlocked system; that's what the firewall, the locked root account and updates are for.
+
+### Why Flatpak for apps?
+
+The system itself comes from Arch's repositories, but desktop apps come from Flathub. Flatpaks run sandboxed, with only the permissions they ask for (Flatseal shows and changes them). They bring their own libraries, so a big Arch update can't break Discord or Steam, and an app update can't break the system. On a rolling distro, that separation keeps things calm. The cost is disk space: shared runtimes take a few GB.
+
+### Why systemd-boot?
+
+It's the simplest boot loader for UEFI machines. Each boot entry is a small text file in `/boot/loader/entries`, which makes it easy for Tile to manage two kernels and switch the default automatically. It finds Windows on its own for dual boot, and there's no GRUB config to regenerate. The trade-off is that it can't boot into Btrfs snapshots; rolling back is done from the running system or the ISO.
+
+### Why zram instead of a swap partition?
+
+zram is swap in compressed RAM. Rarely used memory gets compressed instead of written to disk, which is far faster than disk swap and saves SSD writes, and no partition has to be sized up front. The trade-off is that there's no hibernation (suspend-to-disk). Suspend to RAM works as usual.
+
+### Why encrypted DNS?
+
+Plain DNS shows every site you visit to the network you're on and to your ISP, and it can be tampered with along the way. DNS over TLS encrypts those lookups. Quad9 is the default because it also blocks known malware domains and is run by a Swiss non-profit. It's one command to change or turn off, because some networks (hotel Wi-Fi, mostly) block it.
+
+### Why two kernels?
+
+Well, why not. Arch's kernel is always installed, so the CachyOS kernel is a choice, never a risk. The CachyOS kernel has some real advantages:
+
+- **Lower latency.** Full preemption and a 1000 Hz timer let the kernel switch to waiting work sooner. Apps open and react more instantly, and the desktop stays responsive under load.
+- **Smoother gaming under load.** The scheduler tuning keeps frame times steadier when other things run in the background, like a browser, a download or a voice chat.
+- **Compiler optimisations.** It's built with Clang, LTO and profile-guided optimisation (AutoFDO and Propeller), so the kernel's own code runs a little faster.
+- **New kernels quickly.** CachyOS tracks the newest kernel releases closely, which helps with new hardware.
+- **Prebuilt NVIDIA modules.** The NVIDIA driver comes ready for the CachyOS kernel, with nothing to compile.
+
+Keeping Arch's kernel next to it means there's always a known-good kernel in the boot menu. Tile also switches the boot default back to Arch's kernel by itself when the CachyOS one can't boot safely.
+
+### Why signed updates?
+
+`tile-update` can replace files as root, so whoever controls `tile.sh` controls every installed machine. Signing every release with a key that only lives on my own machines means a compromised GitHub account or a tampered download still can't push an update: installed machines simply refuse it. minisign is used because it's small and does one thing, with one key and one signature file, instead of a full GPG setup.
+
+### Why do updates never remove anything?
+
+`tile-update` adds what a new version needs, but never uninstalls packages, apps or services, and never overwrites configs you edited. A system you've used for months has your own changes in it, and an update shouldn't decide those are wrong. Removing things stays a choice you make yourself.
+
+### Why all the commands?
+
+Each `tile-` command exists because doing the same thing by hand was annoying, error-prone, or easy to forget.
+
+- **`tile-update`**: one command for everything: Arch news, packages, Flatpaks and Tile itself. Updating Tile shouldn't mean reinstalling, and it should never throw away the changes you made, which is why edited configs are kept.
+- **`tile-apps`**: the apps you want change over time. Ticking them in a list beats remembering Flatpak IDs.
+- **`tile-dns`**: encrypted DNS is great until a hotel Wi-Fi login page blocks it. Turning it off and on again should be one command, not a config file.
+- **`tile-kernel`**: switching kernels involves a repository, a key, packages and boot entries. One command does all of it, and undoes all of it.
+- **`tile-doctor`**: when something feels off, there should be one place to look first, and it should tell you the fix, not just the problem.
+- **`tile-theme`**: ten themes are only fun if switching is instant, so the bar, borders, terminal and wallpaper change together.
+- **`tile-hardware`** (`tilefetch`): every Linux setup needs a fetch. This one shows what Tile actually set up: kernel, displays at their real refresh rate, encryption and DNS.
+- **`tile-update-check`**: powers the update badge, so you see waiting updates without having to remember to check.
 
 ## How it works
 
