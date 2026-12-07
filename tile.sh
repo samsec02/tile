@@ -16,13 +16,13 @@
 #      tile-update                  (tile-update --help for options)
 #
 #  Publishing a Tile update: bump VERSION below, sign tile.sh with minisign
-#  (minisign -Sm tile.sh, or ./release.sh) and publish tile.sh together with
+#  (minisign -Sm tile.sh -x tile.sh.minisig) and publish tile.sh together with
 #  tile.sh.minisig. Machines apply Tile changes only when the published VERSION
 #  is higher and the signature is valid.
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.7"
+VERSION="3.8"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -30,14 +30,16 @@ README_URL="https://github.com/samsec02/tile#readme"   # linked from the welcome
 # Release signing (minisign). Each published tile.sh comes with a signature file,
 # tile.sh.minisig, made with a secret key that never leaves the maintainer's machine.
 # tile-update only runs a downloaded tile.sh whose signature matches this public key
-# (the second line of minisign.pub). Empty = updates are not verified.
-TILE_PUBKEY="RWQkATKMPd30zb09ZGtL2DvQZghB5Y64j17xFv3iUhxpR3MQgVAuy0WM"
+# (the second line of minisign.pub). Since 3.8 the key is a post-quantum SLH-DSA
+# key (minisign 2.x); verifying needs minisign 2.0 or newer. Empty = not verified.
+TILE_PUBKEY="U0wCeYkXeDpKI3rNOtWq2tIabzWa1DS7uv9kISL2BXacWjFQ0Wt+VlbL"
 
 # ----------------------------- Common settings -------------------------------
 # Defaults for the keyboard and time zone questions
 TIMEZONE="Europe/Stockholm"
 KEYMAP="sv-latin1"         # console (LUKS prompt, TTY)
 XKB_LAYOUT="se"            # Hyprland
+XKB_VARIANT=""             # Hyprland, e.g. "nodeadkeys" or "intl" (empty = default)
 KB_NAME="Swedish"
 
 # Keyboard layouts offered by the installer: id|name|console keymap|XKB layout
@@ -65,7 +67,7 @@ COMMON_PKGS=(
   pacman-contrib zram-generator xdg-user-dirs python minisign pciutils
   # Hyprland desktop
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
-  hyprlock hypridle waybar fuzzel mako swaybg
+  hyprlock hypridle waybar fuzzel mako swaybg librsvg
   greetd greetd-tuigreet
   kitty thunar gvfs tumbler firefox
   # Desktop helpers
@@ -725,13 +727,22 @@ pick_keyboard() {
       warn "Unknown keymap \"$km\"."
     done
     xkb="${km%%-*}"
-    ask "Desktop (XKB) layout [$xkb]: " XKB_LAYOUT
-    XKB_LAYOUT="${XKB_LAYOUT:-$xkb}"
-    if [[ -d /usr/share/X11/xkb/symbols && ! -f "/usr/share/X11/xkb/symbols/$XKB_LAYOUT" ]]; then
-      warn "\"$XKB_LAYOUT\" isn't a known XKB layout; the desktop uses \"us\" (kb_layout in hyprland.lua)."
-      XKB_LAYOUT="us"
+    while true; do
+      ask "Desktop (XKB) layout [$xkb]: " XKB_LAYOUT
+      XKB_LAYOUT="${XKB_LAYOUT:-$xkb}"
+      if [[ "$XKB_LAYOUT" == *"("* ]]; then        # "us(intl)" -> layout us, variant intl
+        XKB_VARIANT="${XKB_LAYOUT#*(}"; XKB_VARIANT="${XKB_VARIANT%)}"; XKB_LAYOUT="${XKB_LAYOUT%%(*}"
+      fi
+      [[ "$XKB_LAYOUT" =~ ^[a-z]{2,3}$ ]] && break
+      warn "Layouts are two or three lowercase letters, like us, de or pt."
+    done
+    if [[ -z "$XKB_VARIANT" ]]; then
+      ask "Layout variant, e.g. intl or nodeadkeys (Enter = none): " XKB_VARIANT
     fi
-    KEYMAP="$km"; KB_NAME="$km"
+    if [[ -n "$XKB_VARIANT" && ! "$XKB_VARIANT" =~ ^[a-z0-9_-]+$ ]]; then
+      warn "\"$XKB_VARIANT\" doesn't look like a variant; using the default."; XKB_VARIANT=""
+    fi
+    KEYMAP="$km"; KB_NAME="$km${XKB_VARIANT:+ ($XKB_VARIANT)}"
   fi
   loadkeys "$KEYMAP" 2>/dev/null || warn "Couldn't load $KEYMAP on this console."
 }
@@ -1462,6 +1473,10 @@ if [[ -f "$PUBKEY" ]]; then
   if ! minisign -V -q -p "$PUBKEY" -m "$tmp/tile.sh" -x "$tmp/tile.sh.minisig" 2>/dev/null; then
     printf '\n  !! SIGNATURE CHECK FAILED for %s\n' "$URL"
     printf '  !! The published file was not signed with the Tile release key. It was NOT run.\n'
+    if [[ "$(minisign -v 2>/dev/null | grep -oE '[0-9]+' | head -n 1)" -lt 2 ]] 2>/dev/null; then
+      printf '  !! Note: minisign %s is installed; Tile 3.8+ releases need minisign 2.0 or newer.\n' "$(minisign -v 2>/dev/null | grep -oE '[0-9][0-9.]*' | head -n 1)"
+      printf '  !!       Run "sudo pacman -Syu" first, then tile-update again.\n'
+    fi
     fallback "Tile update blocked: bad signature on the published tile.sh." "$@"
   fi
   echo "  Signature OK (Tile release key)."
@@ -1557,6 +1572,7 @@ mkdir -p "$CFG/tile"
 echo "$new" > "$STATE"
 
 ln -sfn "themes/$new.css"    "$CFG/waybar/style.css"
+ln -sfn "themes/$new.svg"    "$CFG/waybar/logo.svg"
 ln -sfn "themes/$new.conf"   "$CFG/kitty/theme.conf"
 ln -sfn "themes/$new.ini"    "$CFG/fuzzel/fuzzel.ini"
 ln -sfn "themes/$new"        "$CFG/mako/config"
@@ -1583,7 +1599,15 @@ setsid -f swaybg -i "/usr/share/backgrounds/tile/$new.png" -m fill >/dev/null 2>
 
 pkill -SIGUSR2 -x waybar
 pkill -SIGUSR1 -x kitty
-makoctl reload 2>/dev/null
+# Restart mako instead of "makoctl reload": a reload that fails keeps the old
+# colours without saying so.
+restart_mako() {
+  local i
+  pkill -x mako
+  for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x mako >/dev/null || break; sleep 0.1; done
+  setsid -f mako >/dev/null 2>&1
+}
+restart_mako
 if pgrep -x nm-applet >/dev/null; then
   pkill -x nm-applet; setsid -f nm-applet --indicator >/dev/null 2>&1
 fi
@@ -1784,7 +1808,7 @@ if systemctl is-active --quiet ufw; then ok "Firewall (ufw) is active"; else bad
 
 # ---------------------------------------------------------------- Apps ------
 section "APPS"
-if [[ -s "$LIB/flatpaks" ]] && command -v flatpak >/dev/null; then
+if [[ "$(grep -c . "$LIB/flatpaks" 2>/dev/null)" -gt 0 ]] && command -v flatpak >/dev/null; then
   have_apps=$(flatpak list --app --system --columns=application 2>/dev/null)
   missing=()
   while read -r a; do
@@ -2159,6 +2183,9 @@ EOF
 SHARE=/usr/local/share/tile
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 SHOW_LOGO="yes"
+# Numbers are read and printed with a decimal point (hyprctl prints 164.95600),
+# whatever the format locale is (sv_SE uses a decimal comma).
+export LC_NUMERIC=C
 case "${1:-}" in
   --no-logo) SHOW_LOGO="no" ;;
   -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -2345,6 +2372,149 @@ fi
 echo
 EOF
   printf '#!/bin/bash\nexec tile-hardware "$@"\n' > "$ROOT/usr/local/bin/tilefetch"
+  cat > "$ROOT/usr/local/bin/tile-scaling" <<'EOF'
+#!/bin/bash
+# tile-scaling — display scaling per screen (makes text and windows bigger).
+#   tile-scaling                 pick a screen and a scale from a menu
+#   tile-scaling 1.25            set the scale of the only (or first) screen
+#   tile-scaling eDP-1 1.25      set the scale of one screen
+#   tile-scaling reset           every screen back to scale 1
+#   tile-scaling --status        screens, current scale and the suggestion
+# The choice is saved in ~/.config/tile/scaling (a file Tile never replaces)
+# and applied by Hyprland on every start and config reload ("tile-scaling init"),
+# so hyprland.lua itself stays untouched.
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE="$CFG/tile/scaling"
+export LC_NUMERIC=C
+
+C0=$'\e[0m'; DIM=$'\e[2m'; CY=$'\e[1;36m'; GR=$'\e[1;32m'; YL=$'\e[1;33m'; WH=$'\e[1;37m'; MG=$'\e[1;35m'
+[[ -t 1 ]] || { C0=""; DIM=""; CY=""; GR=""; YL=""; WH=""; MG=""; }
+
+# Scales Hyprland handles cleanly: the scaled size must come out in whole pixels.
+CANDIDATES=(1 1.25 1.333333 1.5 1.6 1.666667 1.75 2)
+
+declare -a NAMES=() W=() H=() MMW=() CUR=()
+read_monitors() {
+  local line name="" w h mw cur
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^Monitor\ ([^ ]+) ]]; then name="${BASH_REMATCH[1]}"; w=""; h=""; mw=0; cur=1
+    elif [[ "$line" =~ ^[[:space:]]+([0-9]+)x([0-9]+)@ && -z "$w" ]]; then w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ physical\ size\ \(mm\):\ ([0-9]+)x ]]; then mw="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^[[:space:]]+scale:\ ([0-9.]+) ]]; then
+      cur="${BASH_REMATCH[1]}"
+      NAMES+=("$name"); W+=("$w"); H+=("$h"); MMW+=("$mw"); CUR+=("$cur")
+    fi
+  done < <(hyprctl monitors 2>/dev/null)
+}
+
+valid() {   # valid <w> <h> <scale>: whole-pixel result?
+  awk -v w="$1" -v h="$2" -v s="$3" 'BEGIN {
+    a = w / s; b = h / s
+    exit !((a - int(a + 0.5)) ^ 2 < 0.0004 && (b - int(b + 0.5)) ^ 2 < 0.0004) }'
+}
+scales_for() { local s; for s in "${CANDIDATES[@]}"; do valid "$1" "$2" "$s" && echo "$s"; done; }
+
+suggest() {   # suggest <w> <h> <width mm>: scale for about 140 pixels per inch
+  local w="$1" h="$2" mm="$3" target best="1" s
+  if (( mm < 100 )); then echo 1; return; fi   # unknown size (VMs, projectors)
+  target=$(awk -v w="$w" -v mm="$mm" 'BEGIN { p = w / (mm / 25.4); t = p / 140; print (t < 1 ? 1 : t) }')
+  best=$(for s in $(scales_for "$w" "$h"); do awk -v s="$s" -v t="$target" 'BEGIN { d = s - t; print (d < 0 ? -d : d), s }'; done | sort -n | head -n 1 | cut -d' ' -f2)
+  echo "${best:-1}"
+}
+ppi() { awk -v w="$1" -v mm="$2" 'BEGIN { if (mm < 100) print "?"; else printf "%.0f", w / (mm / 25.4) }'; }
+pct() { awk -v s="$1" 'BEGIN { printf "%.0f%%", s * 100 }'; }
+logical() { awk -v w="$1" -v h="$2" -v s="$3" 'BEGIN { printf "%dx%d", w / s + 0.5, h / s + 0.5 }'; }
+
+saved() { awk -v n="$1" '$1 == n { print $2 }' "$STATE" 2>/dev/null; }
+save() {    # save <name> <scale>
+  mkdir -p "$(dirname "$STATE")"
+  { grep -v "^$1 " "$STATE" 2>/dev/null; [[ "$2" != 1 ]] && echo "$1 $2"; } > "$STATE.tmp"
+  mv -f "$STATE.tmp" "$STATE"
+}
+apply() {   # apply <name> <scale>
+  hyprctl eval "hl.monitor({ output = '$1', mode = 'highrr', position = 'auto', scale = '$2' })" >/dev/null 2>&1
+}
+
+init() {    # re-apply saved scales (Hyprland start and config reload)
+  local name scale
+  [[ -s "$STATE" ]] || return 0
+  while read -r name scale; do
+    [[ -n "$name" && -n "$scale" ]] && apply "$name" "$scale"
+  done < "$STATE"
+}
+
+set_scale() {   # set_scale <name> <scale>
+  local name="$1" scale="$2" i found=""
+  for i in "${!NAMES[@]}"; do [[ "${NAMES[$i]}" == "$name" ]] && found="$i"; done
+  [[ -n "$found" ]] || { echo "No screen called \"$name\". Screens: ${NAMES[*]}"; exit 1; }
+  if ! valid "${W[$found]}" "${H[$found]}" "$scale"; then
+    echo "Scale $scale doesn't fit ${W[$found]}x${H[$found]} in whole pixels. Options: $(scales_for "${W[$found]}" "${H[$found]}" | tr '\n' ' ')"
+    exit 1
+  fi
+  apply "$name" "$scale"; save "$name" "$scale"
+  printf '  %s%s%s at scale %s%s%s (%s, looks like %s)\n' "$WH" "$name" "$C0" "$CY" "$scale" "$C0" "$(pct "$scale")" "$(logical "${W[$found]}" "${H[$found]}" "$scale")"
+  if [[ "$scale" != 1 ]]; then
+    printf '  %sTip: if Steam or another XWayland app looks blurry, set its own UI scaling instead.%s\n' "$DIM" "$C0"
+  fi
+}
+
+status() {
+  local i
+  echo
+  printf '  %sSCREENS%s\n' "$MG" "$C0"
+  for i in "${!NAMES[@]}"; do
+    printf '  %s%-10s%s %4sx%-5s %4s ppi   scale %s%-9s%s suggested %s\n' "$WH" "${NAMES[$i]}" "$C0" \
+      "${W[$i]}" "${H[$i]}" "$(ppi "${W[$i]}" "${MMW[$i]}")" "$CY" "${CUR[$i]}" "$C0" \
+      "$(suggest "${W[$i]}" "${H[$i]}" "${MMW[$i]}")"
+  done
+  echo
+}
+
+menu() {
+  local i m=0 choice opts=() s sug cur n=1 line
+  if (( ${#NAMES[@]} > 1 )); then
+    status
+    read -rp "  Which screen? [1-${#NAMES[@]}, Enter = 1]: " choice
+    choice="${choice:-1}"
+    [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#NAMES[@]} )) || { echo "  Nothing changed."; exit 0; }
+    m=$(( choice - 1 ))
+  fi
+  sug=$(suggest "${W[$m]}" "${H[$m]}" "${MMW[$m]}")
+  cur=$(saved "${NAMES[$m]}"); cur="${cur:-1}"
+  echo
+  printf '  %s%s%s  %sx%s, %s ppi\n\n' "$WH" "${NAMES[$m]}" "$C0" "${W[$m]}" "${H[$m]}" "$(ppi "${W[$m]}" "${MMW[$m]}")"
+  mapfile -t opts < <(scales_for "${W[$m]}" "${H[$m]}")
+  for s in "${opts[@]}"; do
+    line=$(printf '%-9s %5s   looks like %s' "$s" "$(pct "$s")" "$(logical "${W[$m]}" "${H[$m]}" "$s")")
+    printf '  %s[%d]%s %s' "$MG" "$n" "$C0" "$line"
+    [[ "$s" == "$cur" ]] && printf '  %s<- current%s' "$GR" "$C0"
+    [[ "$s" == "$sug" && "$s" != "$cur" ]] && printf '  %s<- suggested%s' "$YL" "$C0"
+    echo
+    n=$(( n + 1 ))
+  done
+  echo
+  read -rp "  Scale [1-${#opts[@]}, Enter = keep]: " choice
+  [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#opts[@]} )) || { echo "  Nothing changed."; exit 0; }
+  set_scale "${NAMES[$m]}" "${opts[choice-1]}"
+}
+
+case "${1:-}" in
+  init) init; exit 0 ;;
+  -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+command -v hyprctl >/dev/null && hyprctl monitors >/dev/null 2>&1 || { echo "tile-scaling needs a running Hyprland session."; exit 1; }
+read_monitors
+(( ${#NAMES[@]} > 0 )) || { echo "No screens found."; exit 1; }
+case "${1:-}" in
+  "")        menu ;;
+  --status)  status ;;
+  reset)     for n in "${NAMES[@]}"; do apply "$n" 1; done; rm -f "$STATE"; echo "  Every screen is back to scale 1." ;;
+  *)
+    if [[ $# -ge 2 ]]; then set_scale "$1" "$2"
+    else set_scale "${NAMES[0]}" "$1"; fi
+    ;;
+esac
+EOF
   chmod 755 "$ROOT/usr/local/bin/tilefetch"
   chmod 755 $ROOT/usr/local/bin/tile-*
 
@@ -2407,6 +2577,7 @@ hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 hl.env("XDG_DATA_DIRS", (os.getenv("HOME") or "") .. "/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share")
 
 hl.on("hyprland.start", function()
+    hl.exec_cmd("tile-scaling init")
     hl.exec_cmd("tile-theme init")
     hl.exec_cmd("waybar")
     hl.exec_cmd("mako")
@@ -2420,6 +2591,7 @@ hl.on("hyprland.start", function()
 end)
 
 hl.on("config.reloaded", function()
+    hl.exec_cmd("tile-scaling init")
     hl.exec_cmd("tile-theme init")
 end)
 
@@ -2472,6 +2644,7 @@ hl.config({
 
     input = {
         kb_layout = "@XKB_LAYOUT@",
+        kb_variant = "@XKB_VARIANT@",
         numlock_by_default = true,
         follow_mouse = 1,
         sensitivity  = 0,
@@ -2598,7 +2771,7 @@ hl.window_rule({
     float = true,
 })
 EOF
-  sed -i "s|@XKB_LAYOUT@|$XKB_LAYOUT|" "$S/hypr/hyprland.lua"
+  sed -i -e "s|@XKB_LAYOUT@|$XKB_LAYOUT|" -e "s|@XKB_VARIANT@|${XKB_VARIANT:-}|" "$S/hypr/hyprland.lua"
 
   # ---- Idle (hypridle) -------------------------------------------------------
   {
@@ -2656,12 +2829,13 @@ EOF
     "margin-right": 8,
     "spacing": 8,
 
-    "modules-left": ["custom/launcher", "hyprland/workspaces"],
+    "modules-left": ["image#logo", "hyprland/workspaces"],
     "modules-center": ["clock"],
     "modules-right": [$right],
 
-    "custom/launcher": {
-        "format": "",
+    "image#logo": {
+        "exec": "echo \"\$HOME/.config/waybar/logo.svg\"",
+        "size": 16,
         "on-click": "pkill fuzzel || fuzzel",
         "tooltip": false
     },
@@ -2780,29 +2954,39 @@ window#waybar {
     color: #${fg};
 }
 
-#custom-launcher, #workspaces, #clock, #tray, #pulseaudio, #network,
+/* Pixel corners, like the Tile logo: each pill is a square box, and two
+   shadows in the same colour add a strip above and below it, 3px narrower on
+   each side. That leaves a 3x3 notch in every corner. */
+#image.logo, #workspaces, #clock, #tray, #pulseaudio, #network,
 #battery, #power-profiles-daemon, #custom-updates, #custom-theme, #custom-power {
-    background: alpha(#${bg}, 0.88);
-    border: 1px solid alpha(#${accent}, 0.32);
-    border-radius: 12px;
+    background: mix(#${bg}, #${fg}, 0.07);
+    border-radius: 0;
+    margin: 3px 0;
+    box-shadow: 0 -6px 0 -3px mix(#${bg}, #${fg}, 0.07), 0 6px 0 -3px mix(#${bg}, #${fg}, 0.07);
     padding: 0 14px;
 }
 
-#custom-launcher { color: #${accent}; font-size: 17px; padding: 0 15px 0 13px; }
-#workspaces { padding: 0 6px; }
+#image.logo { padding: 0 12px; }
+#workspaces { padding: 0 5px; }
 #workspaces button {
     color: #${muted};
-    padding: 0 8px;
-    border-radius: 8px;
+    padding: 0 7px;
+    margin: 4px 1px;
+    border-radius: 0;
     background: transparent;
     box-shadow: none;
     text-shadow: none;
 }
 #workspaces button.active {
     color: #${bg};
-    background-image: linear-gradient(90deg, #${accent}, #${accent2});
+    background: #${accent};
+    box-shadow: 0 -4px 0 -2px #${accent}, 0 4px 0 -2px #${accent};
 }
-#workspaces button:hover { background: alpha(#${accent}, 0.22); color: #${fg}; }
+#workspaces button:hover {
+    color: #${fg};
+    background: mix(#${bg}, #${accent}, 0.3);
+    box-shadow: 0 -4px 0 -2px mix(#${bg}, #${accent}, 0.3), 0 4px 0 -2px mix(#${bg}, #${accent}, 0.3);
+}
 #clock { font-weight: bold; }
 #network { color: #${cyan}; }
 #network.disconnected { color: #${red}; }
@@ -2823,9 +3007,18 @@ window#waybar {
 tooltip {
     background: #${bg};
     border: 1px solid #${accent};
-    border-radius: 10px;
+    border-radius: 0;
 }
 tooltip label { color: #${fg}; }
+EOF
+
+    # The Tile logo in this theme's colours (the bar's app launcher)
+    cat > "$S/waybar/themes/$id.svg" <<EOF
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" shape-rendering="crispEdges">
+<polygon fill="#${accent}" points="10,0 70,0 70,10 80,10 80,170 70,170 70,180 10,180 10,170 0,170 0,10 10,10"/>
+<polygon fill="#${accent2}" points="110,0 170,0 170,10 180,10 180,70 170,70 170,80 110,80 110,70 100,70 100,10 110,10"/>
+<polygon fill="#${cyan}" points="110,100 170,100 170,110 180,110 180,170 170,170 170,180 110,180 110,170 100,170 100,110 110,110"/>
+</svg>
 EOF
 
     cat > "$S/fuzzel/themes/$id.ini" <<EOF
@@ -2983,6 +3176,7 @@ EOF
 
   # Default active theme
   ln -sfn "themes/$DEFAULT_THEME.css"    "$S/waybar/style.css"
+  ln -sfn "themes/$DEFAULT_THEME.svg"    "$S/waybar/logo.svg"
   ln -sfn "themes/$DEFAULT_THEME.conf"   "$S/kitty/theme.conf"
   ln -sfn "themes/$DEFAULT_THEME.ini"    "$S/fuzzel/fuzzel.ini"
   ln -sfn "themes/$DEFAULT_THEME"        "$S/mako/config"
@@ -3212,7 +3406,7 @@ EOF
 # regenerate exactly the configs the installer would write for it.
 MACHINE_ENV_KEYS=(MACHINE MACHINE_LABEL HW_CPU HW_GPU_BASE HW_NVIDIA HW_NVIDIA_MODERN
                   HW_LAPTOP HW_GAMING HW_POWERD HW_EXTRA_PARAMS BOOT_TIMEOUT SNAPSHOTS
-                  APPS DNS_PROVIDER KERNEL KEYMAP XKB_LAYOUT TIMEZONE)
+                  APPS DNS_PROVIDER KERNEL KEYMAP XKB_LAYOUT XKB_VARIANT TIMEZONE)
 
 write_machine_env() {
   local key
@@ -3234,7 +3428,7 @@ write_lists() {
   printf '%s\n' "${COMMON_PKGS[@]}" "${EXTRA_PKGS[@]}" "${MACHINE_PKGS[@]}" > "$dir/packages"
   local -a apps=()
   read -ra apps <<< "${APPS-}"
-  printf '%s\n' "${apps[@]}" > "$dir/flatpaks"
+  if (( ${#apps[@]} > 0 )); then printf '%s\n' "${apps[@]}" > "$dir/flatpaks"; else : > "$dir/flatpaks"; fi
   printf '%s\n' "${APP_TABLE[@]%%|*}" > "$dir/catalog"
   printf '%s\n' "${COMMON_SERVICES[@]}" "${MACHINE_SERVICES[@]}" > "$dir/services"
   if [[ "$SNAPSHOTS" == yes ]]; then
@@ -3292,7 +3486,7 @@ SYS="${TILE_SYSROOT:-}"
 TILE_PREFIXES=(usr/local/bin usr/local/share/tile etc/greetd etc/dconf etc/skel etc/pacman.d/hooks usr/share/backgrounds/tile)
 # Files in ~/.config that tile-theme owns (theme symlinks, current theme, GTK
 # settings it edits). tile-update never touches them; "tile-theme init" does.
-THEME_OWNED=(waybar/style.css kitty/theme.conf fuzzel/fuzzel.ini mako/config
+THEME_OWNED=(waybar/style.css waybar/logo.svg kitty/theme.conf fuzzel/fuzzel.ini mako/config
              hypr/hyprlock.conf tile/theme gtk-3.0/settings.ini gtk-4.0/settings.ini)
 KEEP_BACKUPS=5
 
@@ -3697,6 +3891,36 @@ tile_update() {
   TILE_UPDATED="$from -> v$VERSION"
   if [[ -d "$ubk" ]]; then USER_BACKUP="$ubk"; fi
   apply_kernel_choice
+  if [[ "$RECONFIGURE" == yes ]]; then apply_boot_settings; fi
+}
+
+# --reconfigure can change the hardware profile, and with it the kernel
+# parameters and initramfs hooks (NVIDIA drops "kms", for example). Packages
+# follow through the lists; this brings /boot and mkinitcpio.conf along.
+apply_boot_settings() {
+  local conf="$SYS/etc/mkinitcpio.conf" entries="$SYS/boot/loader/entries" f cur changed="no" esc
+  compose_profile
+  cur=$(grep -m1 -oP '^HOOKS=\(\K[^)]*' "$conf" 2>/dev/null)
+  if [[ -n "$MKINIT_HOOKS" && -n "$cur" && "$cur" != "$MKINIT_HOOKS" ]]; then
+    sudo sed -Ei "s/^HOOKS=.*/HOOKS=($MKINIT_HOOKS)/" "$conf"
+    note "Initramfs hooks: $MKINIT_HOOKS"
+    if sudo mkinitcpio -P >/dev/null 2>&1; then ok "Initramfs rebuilt"; else warn "mkinitcpio -P failed: run it by hand and check the output"; fi
+    changed="yes"
+  fi
+  esc=$(printf '%s' "$KERNEL_PARAMS" | sed 's/[&|\\]/\\&/g')
+  for f in "$entries/arch.conf" "$entries/arch-fallback.conf"; do
+    sudo test -f "$f" || continue
+    if ! sudo grep -qE "^options .* rw ${KERNEL_PARAMS//./\\.}\$" "$f"; then
+      sudo sed -Ei "s|^(options .* rw)( .*)?\$|\1 $esc|" "$f"
+      changed="yes"
+    fi
+  done
+  if [[ "$changed" == yes ]]; then
+    sudo "$SYS/usr/local/bin/tile-kernel" --sync >/dev/null 2>&1 || true   # copies the options to the CachyOS entry
+    ok "Boot settings updated for the new profile (kernel: $KERNEL_PARAMS)"
+    REBOOT="yes"
+  fi
+  return 0
 }
 
 # The kernel choice in machine.env (set with --reconfigure) vs. what's installed.
@@ -3728,7 +3952,7 @@ reload_desktop() {
   tile-theme init >/dev/null 2>&1 || true
   pkill -SIGUSR2 -x waybar 2>/dev/null || true
   pkill -SIGUSR1 -x kitty 2>/dev/null || true   # open terminals re-read kitty.conf and the theme colours
-  makoctl reload 2>/dev/null || true
+  pkill -x mako 2>/dev/null && { sleep 0.5; setsid -f mako >/dev/null 2>&1; } || true   # restart: picks up new colours
   ok "Desktop reloaded"
 }
 
@@ -4306,7 +4530,7 @@ SUMMARY=(
   "Hostname : $HOSTNAME"
   "Operator : $USERNAME"
   "Keyboard : $KB_NAME / $TIMEZONE"
-  "Desktop  : Hyprland (Tile) / 10 themes / 100% scale"
+  "Desktop  : Hyprland (Tile) / 10 themes / scale 1 (tile-scaling)"
   "Snapshots: $( [[ $SNAPSHOTS == yes ]] && echo "on (baseline snapshot taken)" || echo "off")"
   "Kernel   : $(kernel_label "$KERNEL")"
   "Duration : $ELAPSED"
