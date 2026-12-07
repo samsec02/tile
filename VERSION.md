@@ -2,6 +2,36 @@
 
 What changed in each release of Tile, newest first. Installed machines get every release through `tile-update`.
 
+## 3.9.3
+
+**Changed**
+- The Tile menu and the control plane use the same background colour as the modules in the bar, so the whole top of the screen matches.
+
+## 3.9.2
+
+**Changed**
+- The Tile menu and the control plane have a border in the theme's accent colour again, now as one solid border all the way around.
+
+## 3.9.1
+
+**Changed**
+- The control panel is renamed the **control plane**. It and the Tile menu are now plain boxes in the theme's colours, without the coloured lines above and below.
+
+**Fixed**
+- The control plane kept its old colours when the theme changed while it was open. It now recolours right away.
+
+## 3.9
+
+**Added**
+- **Tile menu:** click the Tile logo in the bar for a menu with About this computer, the control plane, apps, updates, the health check, themes and shortcuts, plus lock, sleep, log out, restart and shut down. Right-click the logo for the app launcher.
+- **Control plane** (`Super + I`, or the new button at the right end of the bar): Wi-Fi, Bluetooth, night light and do not disturb toggles, volume and brightness sliders, power mode, the battery level, the theme, and the power buttons. It only shows what the machine has, and it follows the current theme.
+- **Battery charge limit:** "Limit charge to 80%" in the control plane, or `tile-battery-limit on`. It works on laptops with a charge threshold (ThinkPad, ASUS, Dell and others) and on Lenovo IdeaPad, Yoga and Legion through conservation mode (about 80%, or 60% on some models). The setting is kept across reboots.
+- **Night light** through hyprsunset, and a **do not disturb** mode for notifications.
+
+**Changed**
+- The theme and power buttons at the right end of the bar are replaced by one control plane button. Theme and power are both in the control plane; right-click the button for the old power menu, and `Super + T` and `Super + Escape` still work.
+- New packages: `python-gobject`, `gtk4`, `gtk4-layer-shell` and `hyprsunset`. `tile-update` installs them.
+
 ## 3.8.1
 
 **Fixed**
