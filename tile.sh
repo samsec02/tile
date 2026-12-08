@@ -24,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.9.3"
+VERSION="3.9.4"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -236,11 +236,15 @@ compose_profile() {
     fi
   fi
 
+  # Power modes (saver / balanced / performance) on every machine; the
+  # control plane switches them
+  add_pkg power-profiles-daemon
+  MACHINE_SERVICES+=(power-profiles-daemon)
+
   # Laptop extras
   if [[ "$HW_LAPTOP" == yes ]]; then
     IS_LAPTOP="yes"
-    add_pkg sof-firmware power-profiles-daemon
-    MACHINE_SERVICES+=(power-profiles-daemon)
+    add_pkg sof-firmware
   fi
 
   KERNEL_PARAMS="$params"
@@ -1297,6 +1301,7 @@ ICON = {
     "sun": "\U000F0599", "moon": "\U000F0594",
     "bat": "\U000F0079", "charging": "\U000F0084",
     "power-saver": "\U000F032A", "balanced": "\U000F05D1", "performance": "\U000F04C5",
+    "latency": "\U000F0297",
     "lock": "\U000F033E", "sleep": "\U000F04B2", "logout": "\U000F0343",
     "restart": "\U000F0709", "power": "\U000F0425", "more": "\U000F0142",
     "info": "\U000F02FD", "panel": "\U000F062E", "apps": "\U000F003B",
@@ -1516,6 +1521,7 @@ def collect():
 
     s["dnd"] = "do-not-disturb" in run("makoctl", "mode").split() if have("makoctl") else None
     s["night"] = ok("pgrep", "-x", "hyprsunset") if have("hyprsunset") else None
+    s["latency"] = run("tile-latency", "--raw").strip() == "on" if have("tile-latency") else None
 
     # Volume of the default output
     s["vol"] = None
@@ -1795,7 +1801,10 @@ class Panel(Gtk.ApplicationWindow):
         self.t_bt = Toggle("Bluetooth", self.toggle_bt, lambda: spawn("blueman-manager"))
         self.t_night = Toggle("Night light", self.toggle_night)
         self.t_dnd = Toggle("Do not disturb", self.toggle_dnd)
-        self.toggles = [self.t_wifi, self.t_bt, self.t_night, self.t_dnd]
+        self.t_latency = Toggle("Low latency", self.toggle_latency)
+        self.t_latency.set_tooltip_text("Fullscreen Steam games skip waiting for the screen's refresh: "
+                                        "less input lag, may tear. Off if a game shows glitches.")
+        self.toggles = [self.t_wifi, self.t_bt, self.t_night, self.t_dnd, self.t_latency]
         self.placed = None
 
         # Sliders
@@ -1929,7 +1938,9 @@ class Panel(Gtk.ApplicationWindow):
         if s["dnd"] is not None:
             self.t_dnd.show_state(s["dnd"], ICON["dnd"] if s["dnd"] else ICON["bell"],
                                   "On" if s["dnd"] else "Off")
-        shown = [t for t, v in zip(self.toggles, (wifi, bt, s["night"], s["dnd"])) if v is not None]
+        if s["latency"] is not None:
+            self.t_latency.show_state(s["latency"], ICON["latency"], "Games" if s["latency"] else "Off")
+        shown = [t for t, v in zip(self.toggles, (wifi, bt, s["night"], s["dnd"], s["latency"])) if v is not None]
         if shown != self.placed:
             for t in self.toggles:
                 if t.get_parent() is not None:
@@ -2030,6 +2041,9 @@ class Panel(Gtk.ApplicationWindow):
 
     def toggle_dnd(self):
         self.work(lambda: ok("makoctl", "mode", "-t", "do-not-disturb"))
+
+    def toggle_latency(self):
+        self.work(lambda: ok("tile-latency", "toggle"))
 
     def do_mute(self):
         ok("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle")
@@ -2237,6 +2251,41 @@ apply "$cmd" || { echo "Couldn't change the battery limit." >&2; exit 1; }
 mkdir -p "${STATE%/*}"
 echo "$cmd" > "$STATE"
 if is_on; then echo "Battery limit: on"; else echo "Battery limit: off"; fi
+TILE_EOF
+
+  cat > "$ROOT/usr/local/bin/tile-latency" <<'TILE_EOF'
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tile-latency — low latency mode for games.
+#
+# When it's on, fullscreen Steam games may tear: a frame reaches the screen
+# the moment it's ready instead of waiting for the next refresh, which cuts
+# input lag. It only applies while a Steam game is fullscreen and the only
+# thing on its screen; the desktop and other apps are unchanged. Hyprland
+# calls tearing experimental, so if a game shows glitches, turn it off again.
+#
+#   tile-latency                 on or off?
+#   tile-latency on | off        turn it on or off
+#   tile-latency toggle          switch (the control plane does this)
+#   tile-latency init            apply the saved setting (Hyprland runs this on start and reload)
+#   tile-latency --raw           "on" or "off"
+STATE="${XDG_CONFIG_HOME:-$HOME/.config}/tile/low-latency"
+
+is_on() { [[ "$(cat "$STATE" 2>/dev/null)" == on ]]; }
+apply() { hyprctl eval "hl.config({ general = { allow_tearing = $1 } })" >/dev/null 2>&1; }
+save()  { mkdir -p "${STATE%/*}"; echo "$1" > "$STATE"; }
+
+case "${1:-status}" in
+  on)     save on;  apply true;  echo "Low latency: on" ;;
+  off)    save off; apply false; echo "Low latency: off" ;;
+  toggle) if is_on; then save off; apply false; echo "Low latency: off"
+          else save on; apply true; echo "Low latency: on"; fi ;;
+  init)   if is_on; then apply true; fi ;;
+  --raw)  if is_on; then echo on; else echo off; fi ;;
+  status) if is_on; then echo "Low latency: on"; else echo "Low latency: off"; fi ;;
+  -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "usage: tile-latency [on|off|toggle|init|--raw]" >&2; exit 2 ;;
+esac
 TILE_EOF
 
   # Lets wheel users switch the battery limit without a password (that one
@@ -3607,6 +3656,7 @@ hl.env("XDG_DATA_DIRS", (os.getenv("HOME") or "") .. "/.local/share/flatpak/expo
 hl.on("hyprland.start", function()
     hl.exec_cmd("tile-scaling init")
     hl.exec_cmd("tile-theme init")
+    hl.exec_cmd("tile-latency init")
     hl.exec_cmd("waybar")
     hl.exec_cmd("mako")
     hl.exec_cmd("hypridle")
@@ -3623,6 +3673,7 @@ end)
 hl.on("config.reloaded", function()
     hl.exec_cmd("tile-scaling init")
     hl.exec_cmd("tile-theme init")
+    hl.exec_cmd("tile-latency init")
 end)
 
 hl.config({
@@ -3794,6 +3845,14 @@ hl.window_rule({
         pin        = false,
     },
     no_focus = true,
+})
+
+-- Steam games (Proton) may tear for lower input lag. This only takes effect
+-- while low latency mode is on (tile-latency), which allows tearing.
+hl.window_rule({
+    name      = "games-low-latency",
+    match     = { class = "^(steam_app_.*)$" },
+    immediate = true,
 })
 
 hl.window_rule({
