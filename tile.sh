@@ -24,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="3.9.4"
+VERSION="4.0"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -71,7 +71,7 @@ COMMON_PKGS=(
   hyprland xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
   hyprlock hypridle waybar fuzzel mako swaybg librsvg
   greetd greetd-tuigreet
-  kitty thunar gvfs tumbler firefox
+  kitty nautilus gvfs firefox
   # Desktop helpers
   network-manager-applet blueman pavucontrol brightnessctl playerctl
   python-gobject gtk4 gtk4-layer-shell hyprsunset
@@ -100,6 +100,9 @@ COMMON_SERVICES=(NetworkManager systemd-resolved greetd bluetooth ufw fstrim.tim
 # dedicated GPU (NVIDIA or AMD Radeon).
 #   Flathub ID | name | category | default
 APP_TABLE=(
+  "com.google.Chrome|Google Chrome|Browsers|off"
+  "com.brave.Browser|Brave|Browsers|off"
+  "org.torproject.torbrowser-launcher|Tor Browser|Browsers|off"
   "com.discordapp.Discord|Discord|Chat|on"
   "org.signal.Signal|Signal|Chat|on"
   "org.telegram.desktop|Telegram|Chat|off"
@@ -114,6 +117,7 @@ APP_TABLE=(
   "org.mozilla.thunderbird|Thunderbird|Office|off"
   "md.obsidian.Obsidian|Obsidian|Office|off"
   "org.zotero.Zotero|Zotero|Office|off"
+  "tile.suite.google|Google apps|Suites|off"
   "org.gnome.Calculator|Calculator|Utilities|on"
   "org.gnome.Loupe|Image Viewer|Utilities|on"
   "org.gnome.Papers|PDF Viewer|Utilities|off"
@@ -124,7 +128,6 @@ APP_TABLE=(
   "com.bitwarden.desktop|Bitwarden|Security|on"
   "org.keepassxc.KeePassXC|KeePassXC|Security|off"
   "com.github.tchx84.Flatseal|Flatseal|Security|on"
-  "org.torproject.torbrowser-launcher|Tor Browser|Security|off"
   "io.missioncenter.MissionCenter|Mission Center|System|on"
   "org.remmina.Remmina|Remmina|System|off"
   "it.mijorus.gearlever|Gear Lever|System|off"
@@ -172,7 +175,7 @@ THEME_TABLE=(
   "rose-dark|Rose Quartz — Dark|24141f|fce4ec|8e627a|f48fb1|ce93d8|f8bbd0|a5d6a7|ffe082|ef5350|4a2c40|4a2c40|ee170c14"
   "rose-light|Rose Quartz — Light|fdf2f6|5c1a36|a86480|d81b60|8e24aa|ad1457|2e7d32|9c6f00|c62828|f8bbd0|f8bbd0|44000000"
 )
-DEFAULT_THEME="tokyo-dark"
+DEFAULT_THEME="nordic-dark"
 
 # ----------------------------- Hardware profiles -----------------------------
 # Each profile only describes the hardware; compose_profile() turns that into
@@ -594,6 +597,21 @@ app_field() {   # app_field <flathub id> <field: 2 name, 3 category, 4 default>
   echo "${1##*.}"
 }
 app_name() { app_field "$1" 2; }
+
+# Suites (tile.suite.*) are sets of web apps made by tile-webapp, not Flatpaks.
+is_suite()      { [[ "$1" == tile.suite.* ]]; }
+only_flatpaks() { local id; for id in "$@"; do is_suite "$id" || echo "$id"; done; return 0; }
+only_suites()   { local id; for id in "$@"; do is_suite "$id" && echo "$id"; done; return 0; }
+
+# Web apps open in Chrome: tick it as well when a suite is chosen without it.
+need_chrome() {
+  local -a a=()
+  read -ra a <<< "$APPS"
+  if [[ -n "$(only_suites "${a[@]}")" ]] && ! in_list com.google.Chrome "${a[@]}"; then
+    APPS+=" com.google.Chrome"
+    note "Google apps open in Google Chrome, so Chrome was added too."
+  fi
+}
 
 default_apps() {   # prints the ids ticked by default on this machine
   local row id def
@@ -1259,6 +1277,7 @@ as toggles. Escape, or a click anywhere outside the panel, closes it too.
 The colours follow the current Tile theme.
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -1301,7 +1320,7 @@ ICON = {
     "sun": "\U000F0599", "moon": "\U000F0594",
     "bat": "\U000F0079", "charging": "\U000F0084",
     "power-saver": "\U000F032A", "balanced": "\U000F05D1", "performance": "\U000F04C5",
-    "latency": "\U000F0297",
+    "latency": "\U000F0297", "awake": "\U000F0176", "speaker": "\U000F04C3",
     "lock": "\U000F033E", "sleep": "\U000F04B2", "logout": "\U000F0343",
     "restart": "\U000F0709", "power": "\U000F0425", "more": "\U000F0142",
     "info": "\U000F02FD", "panel": "\U000F062E", "apps": "\U000F003B",
@@ -1361,7 +1380,7 @@ def read_theme():
     except OSError:
         pass
     if not tid or not os.path.exists(f"{SHARE}/themes/{tid}.theme"):
-        tid = "tokyo-dark"
+        tid = "nordic-dark"
     theme = dict(FALLBACK, ID=tid)
     try:
         with open(f"{SHARE}/themes/{tid}.theme") as f:
@@ -1523,6 +1542,12 @@ def collect():
     s["night"] = ok("pgrep", "-x", "hyprsunset") if have("hyprsunset") else None
     s["latency"] = run("tile-latency", "--raw").strip() == "on" if have("tile-latency") else None
 
+    # Keep awake = hypridle (dim, lock, sleep) stopped
+    s["awake"] = (not ok("pgrep", "-x", "hypridle")) if have("hypridle") else None
+
+    # Sound outputs (PipeWire sinks), to pick from when there's more than one
+    s["outputs"] = audio_outputs()
+
     # Volume of the default output
     s["vol"] = None
     m = re.search(r"Volume:\s*([\d.]+)", out := run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"))
@@ -1558,6 +1583,30 @@ def collect():
 
     s["theme"] = read_theme()["ID"]
     return s
+
+
+def audio_outputs():
+    """[{id, desc, default}] for every PipeWire audio output, or []."""
+    try:
+        data = json.loads(run("pw-dump") or "[]")
+    except ValueError:
+        return []
+    default = None
+    for o in data:
+        if o.get("type") == "PipeWire:Interface:Metadata" and \
+                o.get("props", {}).get("metadata.name") == "default":
+            for m in o.get("metadata") or []:
+                if m.get("key") == "default.audio.sink" and isinstance(m.get("value"), dict):
+                    default = m["value"].get("name")
+    outs = []
+    for o in data:
+        props = (o.get("info") or {}).get("props") or {}
+        if o.get("type") == "PipeWire:Interface:Node" and props.get("media.class") == "Audio/Sink":
+            outs.append({"id": o.get("id"), "name": props.get("node.name", ""),
+                         "desc": props.get("node.description") or props.get("node.nick") or props.get("node.name", "?")})
+    for out in outs:
+        out["default"] = out["name"] == default
+    return outs
 
 
 # ---------------------------------------------------------- small widgets --
@@ -1804,7 +1853,9 @@ class Panel(Gtk.ApplicationWindow):
         self.t_latency = Toggle("Low latency", self.toggle_latency)
         self.t_latency.set_tooltip_text("Fullscreen Steam games skip waiting for the screen's refresh: "
                                         "less input lag, may tear. Off if a game shows glitches.")
-        self.toggles = [self.t_wifi, self.t_bt, self.t_night, self.t_dnd, self.t_latency]
+        self.t_awake = Toggle("Keep awake", self.toggle_awake)
+        self.t_awake.set_tooltip_text("Don't dim, lock or sleep while this is on. Resets at the next login.")
+        self.toggles = [self.t_wifi, self.t_bt, self.t_night, self.t_dnd, self.t_awake, self.t_latency]
         self.placed = None
 
         # Sliders
@@ -1822,6 +1873,12 @@ class Panel(Gtk.ApplicationWindow):
         sound_more.connect("clicked", self.act(lambda: spawn("pavucontrol")))
         self.row_vol = hbox(6, self.vol_icon, self.vol, sound_more)
         p.append(self.row_vol)
+        self.out_list = vbox(4)
+        self.row_out = vbox(6, label("Sound output", ("dim", "small")), self.out_list)
+        self.row_out.set_visible(False)
+        self.out_btns = {}
+        self.out_key = None
+        p.append(self.row_out)
 
         self.bright = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
         self.bright.set_hexpand(True)
@@ -1940,7 +1997,10 @@ class Panel(Gtk.ApplicationWindow):
                                   "On" if s["dnd"] else "Off")
         if s["latency"] is not None:
             self.t_latency.show_state(s["latency"], ICON["latency"], "Games" if s["latency"] else "Off")
-        shown = [t for t, v in zip(self.toggles, (wifi, bt, s["night"], s["dnd"], s["latency"])) if v is not None]
+        if s["awake"] is not None:
+            self.t_awake.show_state(s["awake"], ICON["awake"], "On" if s["awake"] else "Off")
+        shown = [t for t, v in zip(self.toggles, (wifi, bt, s["night"], s["dnd"], s["awake"], s["latency"]))
+                 if v is not None]
         if shown != self.placed:
             for t in self.toggles:
                 if t.get_parent() is not None:
@@ -1956,6 +2016,30 @@ class Panel(Gtk.ApplicationWindow):
             self.vol.set_value(round(vol["v"] * 100))
             self.vol_icon.set_label(ICON["mute"] if vol["muted"] else ICON["vol"])
             self.vol_icon.set_tooltip_text("Unmute" if vol["muted"] else "Mute")
+
+        # Sound outputs: only when there's a choice
+        outs = s.get("outputs") or []
+        self.row_out.set_visible(len(outs) > 1)
+        key = [(o["id"], o["desc"]) for o in outs]
+        if key != self.out_key:
+            for b in self.out_btns.values():
+                self.out_list.remove(b)
+            self.out_btns = {}
+            for o in outs:
+                text = label(o["desc"])
+                text.set_ellipsize(Pango.EllipsizeMode.END)
+                text.set_max_width_chars(34)
+                b = Gtk.Button(child=hbox(8, label(ICON["speaker"]), text))
+                b.add_css_class("chip")
+                b.connect("clicked", lambda _b, i=o["id"]: self.work(lambda: ok("wpctl", "set-default", str(i))))
+                self.out_list.append(b)
+                self.out_btns[o["id"]] = b
+            self.out_key = key
+        for o in outs:
+            if o["default"]:
+                self.out_btns[o["id"]].add_css_class("on")
+            else:
+                self.out_btns[o["id"]].remove_css_class("on")
 
         # Brightness
         self.row_bright.set_visible(s["bright"] is not None)
@@ -2041,6 +2125,13 @@ class Panel(Gtk.ApplicationWindow):
 
     def toggle_dnd(self):
         self.work(lambda: ok("makoctl", "mode", "-t", "do-not-disturb"))
+
+    def toggle_awake(self):
+        on = bool(self.app.cache.get("awake"))
+        if on:
+            self.work(lambda: spawn("hypridle"))
+        else:
+            self.work(lambda: ok("pkill", "-x", "hypridle"))
 
     def toggle_latency(self):
         self.work(lambda: ok("tile-latency", "toggle"))
@@ -2285,6 +2376,161 @@ case "${1:-status}" in
   status) if is_on; then echo "Low latency: on"; else echo "Low latency: off"; fi ;;
   -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "usage: tile-latency [on|off|toggle|init|--raw]" >&2; exit 2 ;;
+esac
+TILE_EOF
+
+  cat > "$ROOT/usr/local/bin/tile-webapp" <<'TILE_EOF'
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tile-webapp — turn a website into an app: its own launcher entry and icon,
+# opening in a window without tabs or an address bar.
+#
+#   tile-webapp                              list your web apps
+#   tile-webapp add <name> <url> [icon]      add one (icon: a PNG URL, or a name
+#                                            from Dashboard Icons, e.g. chatgpt)
+#   tile-webapp remove <name>                remove one
+#   tile-webapp open <url>                   open a URL as an app window
+#   tile-webapp suite google install|remove  all the Google apps at once
+#                                            (also in tile-apps, under Suites)
+#
+# Web apps open in Google Chrome, or Brave or Chromium if Chrome isn't there,
+# with your normal browser profile, so you stay signed in. Icons come from
+# the Dashboard Icons collection (github.com/homarr-labs/dashboard-icons).
+set -uo pipefail
+
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+APPDIR="$DATA/applications"
+ICONDIR="$DATA/tile/webapps"
+ICONS_CDN="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png"
+
+# name | URL | Dashboard Icons name
+GOOGLE_SUITE=(
+  "Gmail|https://mail.google.com|gmail"
+  "Google Calendar|https://calendar.google.com|google-calendar"
+  "Google Drive|https://drive.google.com|google-drive"
+  "Google Docs|https://docs.google.com/document|google-docs"
+  "Google Sheets|https://docs.google.com/spreadsheets|google-sheets"
+  "Google Slides|https://docs.google.com/presentation|google-slides"
+  "Google Photos|https://photos.google.com|google-photos"
+  "Google Keep|https://keep.google.com|google-keep"
+  "Google Meet|https://meet.google.com|google-meet"
+  "Google Maps|https://maps.google.com|google-maps"
+  "Google Messages|https://messages.google.com/web|google-messages"
+  "Gemini|https://gemini.google.com|google-gemini"
+  "YouTube|https://www.youtube.com|youtube"
+)
+
+die()  { echo "tile-webapp: $*" >&2; exit 1; }
+slug() { tr '[:upper:]' '[:lower:]' <<< "$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g'; }
+
+# Open a URL as an app window in the first Chromium-based browser found.
+open_app() {
+  local url="$1" id
+  for id in com.google.Chrome com.brave.Browser org.chromium.Chromium; do
+    if flatpak info "$id" >/dev/null 2>&1; then
+      exec flatpak run "$id" --app="$url"
+    fi
+  done
+  for id in google-chrome-stable brave chromium; do
+    if command -v "$id" >/dev/null; then exec "$id" --app="$url"; fi
+  done
+  notify-send -a Tile "Web apps need Chrome" "Install Google Chrome with tile-apps (under Browsers). Opening in your browser instead." 2>/dev/null
+  exec xdg-open "$url"
+}
+
+# get_icon <slug> <icon: URL, Dashboard Icons name or empty>  -> prints the Icon= value
+get_icon() {
+  local s="$1" src="$2" file
+  file="$ICONDIR/$s.png"
+  mkdir -p "$ICONDIR"
+  [[ -n "$src" ]] || src="$s"
+  [[ "$src" == http* ]] || src="$ICONS_CDN/$src.png"
+  if curl -fsSL --max-time 20 -o "$file.part" "$src" && [[ -s "$file.part" ]]; then
+    mv -f "$file.part" "$file"
+    echo "$file"
+  else
+    rm -f "$file.part"
+    echo "applications-internet"     # generic icon from the icon theme
+  fi
+}
+
+# add_app <name> <url> <icon source> [suite]
+add_app() {
+  local name="$1" url="$2" icon_src="${3:-}" suite="${4:-}" s icon
+  [[ "$url" =~ ^https?:// ]] || die "The URL must start with https:// (got: $url)"
+  s=$(slug "$name"); [[ -n "$s" ]] || die "That name has no letters or digits."
+  icon=$(get_icon "$s" "$icon_src")
+  mkdir -p "$APPDIR"
+  {
+    echo "[Desktop Entry]"
+    echo "Type=Application"
+    echo "Name=$name"
+    echo "Comment=$name web app"
+    echo "Exec=tile-webapp open $url"
+    echo "Icon=$icon"
+    echo "Categories=Network;"
+    echo "StartupNotify=true"
+    echo "X-Tile-WebApp=$s"
+    [[ -n "$suite" ]] && echo "X-Tile-Suite=$suite"
+  } > "$APPDIR/tile-webapp-$s.desktop"
+  [[ "$icon" == /* ]] && echo "  added  $name" || echo "  added  $name (no icon found, using a generic one)"
+}
+
+remove_app() {
+  local s; s=$(slug "$1")
+  [[ -f "$APPDIR/tile-webapp-$s.desktop" ]] || die "No web app called \"$1\". See: tile-webapp"
+  rm -f "$APPDIR/tile-webapp-$s.desktop" "$ICONDIR/$s.png"
+  echo "  removed $1"
+}
+
+list_apps() {
+  local f found=0 name url
+  for f in "$APPDIR"/tile-webapp-*.desktop; do
+    [[ -f "$f" ]] || continue
+    found=1
+    name=$(sed -n 's/^Name=//p' "$f" | head -n1)
+    url=$(sed -n 's/^Exec=tile-webapp open //p' "$f" | head -n1)
+    printf '  %-18s %s\n' "$name" "$url"
+  done
+  (( found )) || echo "  No web apps yet. Add one with: tile-webapp add <name> <url>"
+}
+
+suite_rows() {
+  case "$1" in
+    google) printf '%s\n' "${GOOGLE_SUITE[@]}" ;;
+    *) die "Unknown suite: $1 (there is: google)" ;;
+  esac
+}
+
+suite_installed() {   # true if any app of the suite is there
+  grep -lsx "X-Tile-Suite=$1" "$APPDIR"/tile-webapp-*.desktop >/dev/null 2>&1
+}
+
+suite() {
+  local name="$1" action="${2:-}" row n url icon f
+  suite_rows "$name" >/dev/null
+  case "$action" in
+    install)
+      while IFS='|' read -r n url icon; do add_app "$n" "$url" "$icon" "$name"; done < <(suite_rows "$name") ;;
+    remove)
+      for f in "$APPDIR"/tile-webapp-*.desktop; do
+        [[ -f "$f" ]] && grep -qx "X-Tile-Suite=$name" "$f" || continue
+        rm -f "$ICONDIR/$(sed -n 's/^X-Tile-WebApp=//p' "$f").png" "$f"
+      done
+      echo "  removed the $name apps" ;;
+    --installed) suite_installed "$name" ;;
+    *) die "usage: tile-webapp suite $name install|remove" ;;
+  esac
+}
+
+case "${1:-list}" in
+  list|--list) list_apps ;;
+  add)    (( $# >= 3 )) || die "usage: tile-webapp add <name> <url> [icon]"; add_app "$2" "$3" "${4:-}" ;;
+  remove) (( $# >= 2 )) || die "usage: tile-webapp remove <name>"; remove_app "$2" ;;
+  open)   (( $# >= 2 )) || die "usage: tile-webapp open <url>"; open_app "$2" ;;
+  suite)  (( $# >= 3 )) || die "usage: tile-webapp suite google install|remove"; suite "$2" "$3" ;;
+  -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $1 (see: tile-webapp --help)" ;;
 esac
 TILE_EOF
 
@@ -2587,7 +2833,7 @@ SHARE=/usr/local/share/tile
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE="$CFG/tile/theme"
 cur=$(cat "$STATE" 2>/dev/null)
-[[ -n "$cur" && -f "$SHARE/themes/$cur.theme" ]] || cur="tokyo-dark"
+[[ -n "$cur" && -f "$SHARE/themes/$cur.theme" ]] || cur="nordic-dark"
 
 case "${1:-menu}" in
   icon)
@@ -3599,7 +3845,7 @@ SUPER (tap)          App launcher
 SUPER + Space        App launcher
 SUPER + Enter        Terminal (kitty)
 SUPER + B            Browser (Firefox)
-SUPER + E            Files (Thunar)
+SUPER + E            Files (Nautilus)
 SUPER + Q            Close window
 SUPER + F            Fullscreen
 SUPER + V            Float / unfloat window
@@ -3630,7 +3876,7 @@ EOF
 -- ~/.config/hypr/hyprland.lua — Tile desktop
 
 local terminal    = "kitty"
-local fileManager = "thunar"
+local fileManager = "nautilus"
 local browser     = "firefox"
 local menu        = "pkill fuzzel || fuzzel"
 local mainMod     = "SUPER"
@@ -4122,16 +4368,17 @@ EOF
 
     cat > "$S/fuzzel/themes/$id.ini" <<EOF
 [main]
-font=JetBrainsMono Nerd Font:size=11
+font=JetBrainsMono Nerd Font:size=12
 dpi-aware=no
 icon-theme=$icons
 terminal=kitty
 prompt="❯ "
-width=32
-lines=10
-horizontal-pad=16
-vertical-pad=10
-inner-pad=6
+width=36
+lines=9
+line-height=32px
+horizontal-pad=22
+vertical-pad=16
+inner-pad=12
 layer=overlay
 
 [colors]
@@ -4304,7 +4551,7 @@ x-scheme-handler/http=firefox.desktop
 x-scheme-handler/https=firefox.desktop
 text/html=firefox.desktop
 application/pdf=firefox.desktop
-inode/directory=thunar.desktop
+inode/directory=org.gnome.Nautilus.desktop
 EOF
 
   mkdir -p $ROOT/etc/dconf/profile $ROOT/etc/dconf/db/local.d
@@ -4460,6 +4707,15 @@ do_flatpaks() {
   retry 3 arch-chroot /mnt flatpak install -y --noninteractive --or-update --system flathub "${FLATPAKS[@]}"
 }
 
+# Web app suites, made as the new user (they live in ~/.local/share).
+do_webapps() {
+  local s
+  for s in "${SUITES[@]}"; do
+    arch-chroot /mnt runuser -u "$USERNAME" -- env HOME="/home/$USERNAME" \
+      tile-webapp suite "${s#tile.suite.}" install || return 1
+  done
+}
+
 do_finalize() {
   local install_line=""
   if (( ${#FLATPAKS[@]} > 0 )); then
@@ -4530,7 +4786,7 @@ write_lists() {
   printf '%s\n' "${COMMON_PKGS[@]}" "${EXTRA_PKGS[@]}" "${MACHINE_PKGS[@]}" > "$dir/packages"
   local -a apps=()
   read -ra apps <<< "${APPS-}"
-  if (( ${#apps[@]} > 0 )); then printf '%s\n' "${apps[@]}" > "$dir/flatpaks"; else : > "$dir/flatpaks"; fi
+  only_flatpaks "${apps[@]}" > "$dir/flatpaks"
   printf '%s\n' "${APP_TABLE[@]%%|*}" > "$dir/catalog"
   printf '%s\n' "${COMMON_SERVICES[@]}" "${MACHINE_SERVICES[@]}" > "$dir/services"
   if [[ "$SNAPSHOTS" == yes ]]; then
@@ -5144,12 +5400,14 @@ Removed apps keep their settings in ~/.var/app/<app id>.
 EOF
 }
 
-installed_catalog_apps() {   # catalog ids that are installed system-wide
+installed_catalog_apps() {   # catalog ids that are installed (Flatpaks system-wide, suites for this user)
   local installed row id
   installed=$(flatpak list --app --system --columns=application 2>/dev/null || true)
   for row in "${APP_TABLE[@]}"; do
     id="${row%%|*}"
-    if grep -qxF "$id" <<< "$installed"; then echo "$id"; fi
+    if is_suite "$id"; then
+      if tile-webapp suite "${id#tile.suite.}" --installed 2>/dev/null; then echo "$id"; fi
+    elif grep -qxF "$id" <<< "$installed"; then echo "$id"; fi
   done
 }
 
@@ -5178,6 +5436,7 @@ apps_main() {
 
   printf '\n   %sTILE APPS%s  %sticked = installed%s\n' "$CY" "$C0" "$DIM" "$C0"
   pick_apps "${cur[@]}"
+  need_chrome
   read -ra chosen <<< "$APPS"
   for id in "${chosen[@]}"; do in_list "$id" "${cur[@]}" || { add+=("$id"); add_names+=("$(app_name "$id")"); }; done
   for id in "${cur[@]}"; do in_list "$id" "${chosen[@]}" || { remove+=("$id"); remove_names+=("$(app_name "$id")"); }; done
@@ -5194,23 +5453,37 @@ apps_main() {
   if (( ${#remove[@]} > 0 )); then note "Removed apps keep their settings in ~/.var/app (delete a folder there to wipe one)."; fi
   confirm go "Apply these changes?" y
   [[ "$go" == yes ]] || { note "Nothing was changed."; return 0; }
-  sudo -v || die "sudo is needed to install or remove apps."
+  local -a add_flat=() rm_flat=()
+  mapfile -t add_flat < <(only_flatpaks "${add[@]}")
+  mapfile -t rm_flat < <(only_flatpaks "${remove[@]}")
+  if (( ${#add_flat[@]} + ${#rm_flat[@]} > 0 )); then
+    sudo -v || die "sudo is needed to install or remove apps."
+  fi
 
-  if (( ${#add[@]} > 0 )); then
+  if (( ${#add_flat[@]} > 0 )); then
     retry 3 sudo flatpak remote-add --if-not-exists --system flathub "$FLATHUB"
-    if retry 3 sudo flatpak install -y --noninteractive --or-update --system flathub "${add[@]}"; then ok "Installed: ${add_names[*]}"
+    if retry 3 sudo flatpak install -y --noninteractive --or-update --system flathub "${add_flat[@]}"; then ok "Installed the Flatpak apps"
     else warn "Some apps couldn't be installed — check the output above."; fi
   fi
-  if (( ${#remove[@]} > 0 )); then
-    if sudo flatpak uninstall -y --noninteractive --system "${remove[@]}"; then ok "Removed: ${remove_names[*]}"
+  if (( ${#rm_flat[@]} > 0 )); then
+    if sudo flatpak uninstall -y --noninteractive --system "${rm_flat[@]}"; then ok "Removed the Flatpak apps"
     else warn "Some apps couldn't be removed — check the output above."; fi
     sudo flatpak uninstall -y --noninteractive --unused --system >/dev/null 2>&1 || true
   fi
+  # Suites are web apps in your own folder: no sudo needed
+  for id in $(only_suites "${add[@]}"); do
+    if tile-webapp suite "${id#tile.suite.}" install; then ok "Added: $(app_name "$id")"
+    else warn "$(app_name "$id") couldn't be added completely — run tile-apps again."; fi
+  done
+  for id in $(only_suites "${remove[@]}"); do
+    if tile-webapp suite "${id#tile.suite.}" remove >/dev/null; then ok "Removed: $(app_name "$id")"
+    else warn "$(app_name "$id") couldn't be removed."; fi
+  done
 
   # Remember the choice, so tile-update never re-adds or drops these apps
   set_machine_env APPS "$APPS"
   if [[ -d "$SYS/var/lib/tile" ]]; then
-    printf '%s\n' "${chosen[@]}" | sudo tee "$SYS/var/lib/tile/flatpaks" >/dev/null
+    only_flatpaks "${chosen[@]}" | sudo tee "$SYS/var/lib/tile/flatpaks" >/dev/null
   fi
   return 0
 }
@@ -5444,6 +5717,7 @@ ok "Kernel: ${CY}$(kernel_label "$KERNEL")${C0}"
 echo
 mapfile -t DEF_APPS < <(default_apps)
 pick_apps "${DEF_APPS[@]}"
+need_chrome
 read -ra SEL_APPS <<< "$APPS"
 ok "Apps: ${CY}${#SEL_APPS[@]}${C0} selected"
 
@@ -5481,7 +5755,8 @@ fi
 SUBVOLS=(@ @home @log @pkg)
 PKGS=("${COMMON_PKGS[@]}" "${MACHINE_PKGS[@]}")
 SERVICES=("${COMMON_SERVICES[@]}" "${MACHINE_SERVICES[@]}")
-FLATPAKS=("${SEL_APPS[@]}")
+mapfile -t FLATPAKS < <(only_flatpaks "${SEL_APPS[@]}")
+mapfile -t SUITES < <(only_suites "${SEL_APPS[@]}")
 if [[ "$SNAPSHOTS" == yes ]]; then
   SUBVOLS+=(@snapshots)
   PKGS+=("${SNAPSHOT_PKGS[@]}")
@@ -5493,7 +5768,7 @@ DISK_GIB=$(( DISK_BYTES / 1024 / 1024 / 1024 ))
 ZRAM_MIB=$(( RAM_MIB / 2 < 8192 ? RAM_MIB / 2 : 8192 ))
 
 APP_NAMES=()
-for f in "${FLATPAKS[@]}"; do APP_NAMES+=("$(app_name "$f")"); done
+for f in "${SEL_APPS[@]}"; do APP_NAMES+=("$(app_name "$f")"); done
 
 PLAN=(
   "Profile  : $MACHINE_LABEL"
@@ -5577,6 +5852,7 @@ add_step hard "Configuring system"       do_configure
 add_step hard "Creating operator"        do_user
 [[ "$ADD_WINDOWS" == yes ]] && add_step soft "Linking Windows boot" do_windows
 add_step soft "Deploying Flatpak apps"   do_flatpaks
+(( ${#SUITES[@]} > 0 ))     && add_step soft "Adding web apps" do_webapps
 add_step hard "Finalizing"               do_finalize
 TOTAL=${#STEPS[@]}
 
@@ -5598,6 +5874,9 @@ after_step() {
       ;;
     do_flatpaks)
       FLATPAK_OK="$LAST_OK"
+      ;;
+    do_webapps)
+      [[ "$LAST_OK" == yes ]] || warn "Some web apps couldn't be added — add them later with tile-apps."
       ;;
     do_cachyos)
       if [[ "$LAST_OK" != yes ]]; then
