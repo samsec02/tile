@@ -8,7 +8,7 @@ An installer for Arch Linux with a ready-to-use Hyprland desktop. Boot the Arch 
 
 It's mostly tailored to my own machines, but it's easy to adapt. Everything lives in one bash file: the installer, the updater, every config file, all ten themes, the app catalog and the wallpaper generator.
 
-Is it a distro? Borderline. It's one bash script with ambitions :)
+Is it a distro? Borderline. It's one bash script with ambitions.
 
 ```bash
 curl -LO https://arch.stromen.se/tile.sh
@@ -47,10 +47,10 @@ Five colour families, each in a dark and a light variant. `SUPER + T` opens the 
 - **Boot**: systemd-boot with a systemd-based initramfs that asks for the disk passphrase
 - **Kernel**: Arch's own, or CachyOS's low-latency kernel with Arch's kept as a backup boot entry
 - **Desktop**: Hyprland (Lua config), Waybar with pixel-cornered modules to match the logo, fuzzel, mako, hyprlock, hypridle
-- **Tile menu and control plane**: click the logo for the Tile menu; `Super + I` opens a control plane with Wi-Fi, Bluetooth, volume, brightness, night light, do not disturb, power mode, the battery charge limit and the theme
+- **Tile menu and control plane**: click the logo for the Tile menu; `Super + I` opens a control plane with Wi-Fi, Bluetooth, volume, brightness, night light, do not disturb, low latency for games, power mode, the battery charge limit and the theme
 - **Login**: greetd + tuigreet, which also unlocks GNOME Keyring at login
 - **10 themes**: five colour families in dark and light, switched live with one key
-- **Apps**: Firefox, Thunar and kitty, plus your pick from a catalog of 34 Flathub apps
+- **Apps**: Firefox, Nautilus (GNOME Files) and kitty, plus your pick from a catalog of 36 Flathub apps and the Google apps
 - **Welcome window**: opens on the first login and shows the app installs until they're done
 - **Secure DNS** (optional): encrypted DNS over TLS via Cloudflare, AdGuard DNS or Quad9
 - **Security basics**: ufw (incoming blocked), root account locked, sudo for your user
@@ -97,16 +97,33 @@ Tick or untick apps by number and press Enter. Tile shows what it will install a
 
 | Category | Apps |
 |---|---|
+| Browsers | Google Chrome, Brave, Tor Browser |
 | Chat | Discord, Signal, Telegram |
 | Media | Spotify, VLC |
 | Creative | GIMP, Inkscape, OBS Studio, Kdenlive |
 | Office | LibreOffice, Calendar, Thunderbird, Obsidian, Zotero |
+| Suites | Google apps (see below) |
 | Utilities | Calculator, Image Viewer, PDF Viewer, LocalSend |
 | Development | VSCodium, VS Code |
 | AI | Alpaca |
-| Security | Bitwarden, KeePassXC, Flatseal, Tor Browser |
+| Security | Bitwarden, KeePassXC, Flatseal |
 | System | Mission Center, Remmina, Gear Lever |
 | Gaming | Steam, Lutris, Heroic, ProtonUp-Qt, Bottles, Prism Launcher |
+
+**Google apps** isn't a Flatpak: ticking it adds 13 launcher entries that open in their own window, without tabs or an address bar. They are Gmail, Google Calendar, Drive, Docs, Sheets, Slides, Photos, Keep, Meet, Maps, Messages, Gemini and YouTube. They open in Google Chrome, which is ticked as well if it isn't already, and use your normal Chrome profile, so you sign in once. Unticking it removes the entries again.
+
+### `tile-webapp`: any website as an app
+
+```bash
+tile-webapp                                    # list your web apps
+tile-webapp add ChatGPT https://chatgpt.com    # add one
+tile-webapp add Notion https://notion.so notion
+tile-webapp remove ChatGPT
+```
+
+A web app gets its own entry in the app launcher, with an icon, and opens in its own window without tabs or an address bar. Web apps open in Google Chrome, or Brave or Chromium if Chrome isn't installed.
+
+Icons come from the [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons) collection. Tile looks one up by the app's name, or by the name you give as the third argument (`notion` above); you can also give a link to a PNG. If none is found, a generic icon is used. The Google apps in `tile-apps` are made the same way. Web apps live in your own folder (`~/.local/share/applications`), so no sudo is needed.
 
 ### `tile-dns`: encrypted DNS
 
@@ -187,7 +204,7 @@ tile-theme toggle         # dark <-> light (same as Super + Shift + T)
 tile-theme nordic-light   # switch directly
 ```
 
-Themes: `tokyo-dark`, `tokyo-light`, `matcha-dark`, `matcha-light`, `sunset-dark`, `sunset-light`, `nordic-dark`, `nordic-light`, `rose-dark`, `rose-light`.
+New installs start with `nordic-dark`. Themes: `tokyo-dark`, `tokyo-light`, `matcha-dark`, `matcha-light`, `sunset-dark`, `sunset-light`, `nordic-dark`, `nordic-light`, `rose-dark`, `rose-light`.
 
 ### `tile-panel`: Tile menu and control plane
 
@@ -200,14 +217,27 @@ The **Tile menu** opens under the logo: About this computer, Control plane, Apps
 
 The **control plane** opens at the right side of the bar:
 
-- **Quick toggles:** Wi-Fi, Bluetooth, night light and do not disturb. The `›` next to Wi-Fi and Bluetooth opens their settings (`nmtui`, Blueman).
-- **Sliders:** volume (click the icon to mute; `›` opens pavucontrol) and screen brightness on laptops.
-- **Power mode:** power saver, balanced or performance, on machines with power-profiles-daemon.
+- **Quick toggles:** Wi-Fi, Bluetooth, night light, do not disturb, keep awake (no dimming, locking or sleep until you switch it off or log out) and low latency (see `tile-latency` below). The `›` next to Wi-Fi and Bluetooth opens their settings (`nmtui`, Blueman).
+- **Sound:** volume (click the icon to mute; `›` opens pavucontrol), and a list of outputs to switch between, for example speakers, headphones or HDMI, when there's more than one.
+- **Brightness:** a slider, on laptops.
+- **Power mode:** power saver, balanced or performance, on every machine. It starts on balanced; performance lets the CPU boost harder and stay at high clocks. Desktops whose CPU driver has no performance mode only show saver and balanced.
 - **Battery:** charge level, and **Limit charge to 80%** on laptops that support it.
 - **Theme:** the five colour families, and dark or light.
 - **Power:** lock, sleep, log out, restart and shut down.
 
 It only shows what the machine has: no Wi-Fi toggle on a desktop without Wi-Fi, no brightness without a built-in screen, no battery section without a battery. It follows the current theme's colours, and Escape or a click outside closes it.
+
+### `tile-latency`: low latency for games
+
+```bash
+tile-latency           # on or off?
+tile-latency on        # fullscreen Steam games may tear
+tile-latency off       # back to normal
+```
+
+Normally, a finished frame waits for the screen's next refresh before it's shown. With low latency on, a fullscreen Steam game shows each frame the moment it's ready. That cuts input lag, which matters most in fast competitive games. The cost is tearing: a visible line where two frames meet, mostly at high frame rates.
+
+It only applies while a Steam game (one running through Proton) is fullscreen and the only thing on its screen. The desktop, other apps and windowed games are unchanged. It's off by default, because Hyprland calls tearing experimental and some drivers show glitches with it. The "Low latency" toggle in the control plane does the same thing, and the setting is remembered.
 
 ### `tile-battery-limit`: keep the battery healthy
 
@@ -411,7 +441,7 @@ The script reads the CPU maker from `/proc/cpuinfo`, the graphics from `lspci` (
 
 | Profile | Hardware | Extras |
 |---|---|---|
-| Laptop | Intel CPU and graphics | power-profiles-daemon, battery in Waybar |
+| Laptop | Intel CPU and graphics | Battery in Waybar, battery charge limit |
 | Desktop | AMD CPU and graphics | Gaming apps pre-ticked, Windows added to the boot menu if found |
 | Gaming laptop | Intel + NVIDIA | `nvidia-open`, `prime-run`, suspend/resume services, gaming apps pre-ticked |
 | Other | Anything else | Asks about CPU, graphics and form factor, with the detected answers pre-selected |
