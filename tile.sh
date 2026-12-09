@@ -24,7 +24,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-VERSION="4.0"
+VERSION="4.0.1"
 # tile-update only runs a downloaded file that has this exact marker line
 TILE_SCRIPT="tile"
 UPDATE_URL="https://arch.stromen.se/tile.sh"
@@ -1285,6 +1285,7 @@ import socket
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import CDLL
 from string import Template
 
@@ -1510,79 +1511,148 @@ def sysread(path):
         return ""
 
 
-def collect():
-    """Read everything the control plane shows. Runs in a worker thread."""
-    s = {}
+# ----------------------------------------------------------- D-Bus ------
+# Bluetooth and power profiles are read and set over D-Bus, in this process:
+# much faster than starting bluetoothctl or powerprofilesctl (a Python
+# program) every time, and bluetoothctl can hang while Bluetooth starts up.
+_SYSTEM_BUS = None
 
-    # Wi-Fi (only if the machine has a Wi-Fi device)
-    s["wifi"] = None
-    if have("nmcli") and "wifi" in run("nmcli", "-t", "-f", "TYPE", "device").split():
-        ssid = ""
-        for line in run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active").splitlines():
-            name, _, kind = line.rpartition(":")
-            if kind == "802-11-wireless":
-                ssid = name.replace("\\:", ":")
-                break
-        s["wifi"] = {"on": run("nmcli", "radio", "wifi").strip() == "enabled", "ssid": ssid}
 
-    # Bluetooth (only if there's a controller)
-    s["bt"] = None
-    if have("bluetoothctl"):
-        out = run("bluetoothctl", "show", timeout=2)
-        if "Powered:" in out:
-            dev = ""
-            for line in run("bluetoothctl", "devices", "Connected", timeout=2).splitlines():
-                parts = line.split(" ", 2)
-                if len(parts) == 3 and parts[0] == "Device":
-                    dev = parts[2]
-                    break
-            s["bt"] = {"on": "Powered: yes" in out, "device": dev}
+def system_bus():
+    global _SYSTEM_BUS
+    if _SYSTEM_BUS is None:
+        _SYSTEM_BUS = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    return _SYSTEM_BUS
 
-    s["dnd"] = "do-not-disturb" in run("makoctl", "mode").split() if have("makoctl") else None
-    s["night"] = ok("pgrep", "-x", "hyprsunset") if have("hyprsunset") else None
-    s["latency"] = run("tile-latency", "--raw").strip() == "on" if have("tile-latency") else None
 
-    # Keep awake = hypridle (dim, lock, sleep) stopped
-    s["awake"] = (not ok("pgrep", "-x", "hypridle")) if have("hypridle") else None
+def dbus_call(name, path, iface, method, args=None, reply=None):
+    return system_bus().call_sync(name, path, iface, method, args,
+                                  GLib.VariantType.new(reply) if reply else None,
+                                  Gio.DBusCallFlags.NONE, 1500, None)
 
-    # Sound outputs (PipeWire sinks), to pick from when there's more than one
-    s["outputs"] = audio_outputs()
 
-    # Volume of the default output
-    s["vol"] = None
-    m = re.search(r"Volume:\s*([\d.]+)", out := run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"))
-    if m:
-        s["vol"] = {"v": min(float(m.group(1)), 1.0), "muted": "[MUTED]" in out}
+def get_prop(name, path, iface, prop):
+    return dbus_call(name, path, "org.freedesktop.DBus.Properties", "Get",
+                     GLib.Variant("(ss)", (iface, prop)), "(v)").unpack()[0]
 
-    # Screen brightness (laptops)
-    s["bright"] = None
-    parts = run("brightnessctl", "-m", "-c", "backlight").splitlines()
-    if parts and len(f := parts[0].split(",")) >= 4 and f[3].rstrip("%").isdigit():
-        s["bright"] = int(f[3].rstrip("%"))
 
-    # Power profile
-    s["profiles"] = None
-    if have("powerprofilesctl"):
-        names = re.findall(r"^\*?\s*([a-z-]+):\s*$", run("powerprofilesctl", "list"), re.M)
+def set_prop(name, path, iface, prop, value):
+    dbus_call(name, path, "org.freedesktop.DBus.Properties", "Set",
+              GLib.Variant("(ssv)", (iface, prop, value)))
+
+
+POWER_PROFILES = [  # power-profiles-daemon's new name first, then the old one
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles",
+     "org.freedesktop.UPower.PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles"),
+]
+
+
+# ------------------------------------------------------------ probes ----
+# Each probe reads one thing and returns None if the machine doesn't have it.
+# collect() runs them all at the same time.
+def probe_wifi():
+    if not have("nmcli") or "wifi" not in run("nmcli", "-t", "-f", "TYPE", "device").split():
+        return None
+    ssid = ""
+    for line in run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active").splitlines():
+        name, _, kind = line.rpartition(":")
+        if kind == "802-11-wireless":
+            ssid = name.replace("\\:", ":")
+            break
+    return {"on": run("nmcli", "radio", "wifi").strip() == "enabled", "ssid": ssid}
+
+
+def probe_bt():
+    objects = dbus_call("org.bluez", "/", "org.freedesktop.DBus.ObjectManager",
+                        "GetManagedObjects", None, "(a{oa{sa{sv}}})").unpack()[0]
+    adapter, powered, device = None, False, ""
+    for path in sorted(objects):
+        ifaces = objects[path]
+        if adapter is None and "org.bluez.Adapter1" in ifaces:
+            adapter, powered = path, bool(ifaces["org.bluez.Adapter1"].get("Powered"))
+        dev = ifaces.get("org.bluez.Device1")
+        if dev and dev.get("Connected") and not device:
+            device = dev.get("Alias") or dev.get("Name") or ""
+    if adapter is None:
+        return None
+    return {"on": powered, "device": device, "path": adapter}
+
+
+def probe_profiles():
+    for name, path, iface in POWER_PROFILES:
+        try:
+            names = [p.get("Profile") for p in get_prop(name, path, iface, "Profiles")]
+            current = get_prop(name, path, iface, "ActiveProfile")
+        except GLib.Error:
+            continue
         order = [p for p in ("power-saver", "balanced", "performance") if p in names]
         if order:
-            s["profiles"] = {"list": order, "cur": run("powerprofilesctl", "get").strip()}
+            return {"list": order, "cur": current, "bus": (name, path, iface)}
+    return None
 
-    # Battery and charge limit
-    s["battery"] = None
+
+def probe_vol():
+    out = run("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+    m = re.search(r"Volume:\s*([\d.]+)", out)
+    return {"v": min(float(m.group(1)), 1.0), "muted": "[MUTED]" in out} if m else None
+
+
+def probe_bright():
+    lines = run("brightnessctl", "-m", "-c", "backlight").splitlines()
+    f = lines[0].split(",") if lines else []
+    return int(f[3].rstrip("%")) if len(f) >= 4 and f[3].rstrip("%").isdigit() else None
+
+
+def probe_battery():
     for bat in sorted(glob.glob("/sys/class/power_supply/BAT*")):
         cap = sysread(f"{bat}/capacity")
         if cap.isdigit():
-            s["battery"] = {"pct": int(cap), "status": sysread(f"{bat}/status")}
-            break
-    s["limit"] = None
-    if s["battery"] and have("tile-battery-limit"):
-        raw = run("tile-battery-limit", "--raw").split()
-        if len(raw) == 2:
-            s["limit"] = {"on": raw[0] == "on", "method": raw[1]}
+            return {"pct": int(cap), "status": sysread(f"{bat}/status")}
+    return None
 
-    s["theme"] = read_theme()["ID"]
-    return s
+
+def probe_limit():
+    if not glob.glob("/sys/class/power_supply/BAT*") or not have("tile-battery-limit"):
+        return None
+    raw = run("tile-battery-limit", "--raw").split()
+    return {"on": raw[0] == "on", "method": raw[1]} if len(raw) == 2 else None
+
+
+PROBES = {
+    "wifi": probe_wifi,
+    "bt": probe_bt,
+    "dnd": lambda: "do-not-disturb" in run("makoctl", "mode").split() if have("makoctl") else None,
+    "night": lambda: ok("pgrep", "-x", "hyprsunset") if have("hyprsunset") else None,
+    "latency": lambda: run("tile-latency", "--raw").strip() == "on" if have("tile-latency") else None,
+    # keep awake = hypridle (dim, lock, sleep) stopped
+    "awake": lambda: (not ok("pgrep", "-x", "hypridle")) if have("hypridle") else None,
+    "outputs": lambda: audio_outputs(),
+    "vol": probe_vol,
+    "bright": probe_bright,
+    "profiles": probe_profiles,
+    "battery": probe_battery,
+    "limit": probe_limit,
+    "theme": lambda: read_theme()["ID"],
+}
+POOL = ThreadPoolExecutor(max_workers=len(PROBES))
+
+
+def safe(fn):
+    """One failing probe hides its own section, never the whole panel."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def collect():
+    """Read everything the control plane shows, all at once. Runs off the UI thread."""
+    futures = {key: POOL.submit(safe, fn) for key, fn in PROBES.items()}
+    state = {key: f.result() for key, f in futures.items()}
+    if state["theme"] is None:
+        state["theme"] = "nordic-dark"
+    return state
 
 
 def audio_outputs():
@@ -1706,6 +1776,9 @@ class Panel(Gtk.ApplicationWindow):
         super().__init__(application=app, title="tile-panel")
         self.app, self.mode = app, mode
         self.timer = None
+        self.reading = False
+        self.clicks = 0
+        self.actions = 0
         self.closed = False
         self.updating = False
         self.pending = {}
@@ -1954,21 +2027,42 @@ class Panel(Gtk.ApplicationWindow):
 
     # ---- state in / out
     def refresh(self):
-        threading.Thread(target=lambda: GLib.idle_add(self.apply, collect()), daemon=True).start()
+        if self.reading or self.actions:   # a read-out or a click is still running
+            return True
+        self.reading = True
+        clicks = self.clicks
+
+        def job():
+            state = collect()
+            GLib.idle_add(self._done_reading, state, clicks)
+        threading.Thread(target=job, daemon=True).start()
         return True     # keep the 2-second timer going
 
-    def refresh_once(self):
-        self.refresh()
-        return False
+    def _done_reading(self, state, clicks):
+        self.reading = False
+        if clicks == self.clicks and not self.actions:   # nothing clicked meanwhile
+            self.apply(state)
+        return False                  # otherwise the click's own read-out follows
 
     def work(self, fn, recolor=False):
-        """Run an action off the UI thread, then refresh."""
+        """Run an action off the UI thread, then read the new state.
+        While an action runs, read-outs are held back: an older read-out
+        would otherwise flip a just-clicked toggle back for a moment."""
+        self.clicks += 1
+        self.actions += 1
+
         def job():
-            fn()
-            GLib.idle_add(self.refresh_once)
+            safe(fn)
+            GLib.idle_add(self._action_done)
             if recolor:
                 GLib.idle_add(self.app.load_css)
         threading.Thread(target=job, daemon=True).start()
+
+    def _action_done(self):
+        self.actions -= 1
+        if not self.actions:
+            self.refresh()
+        return False
 
     def apply(self, s):
         if self.closed:           # a late result for a panel that's already gone
@@ -2031,7 +2125,7 @@ class Panel(Gtk.ApplicationWindow):
                 text.set_max_width_chars(34)
                 b = Gtk.Button(child=hbox(8, label(ICON["speaker"]), text))
                 b.add_css_class("chip")
-                b.connect("clicked", lambda _b, i=o["id"]: self.work(lambda: ok("wpctl", "set-default", str(i))))
+                b.connect("clicked", lambda _b, i=o["id"]: self.set_output(i))
                 self.out_list.append(b)
                 self.out_btns[o["id"]] = b
             self.out_key = key
@@ -2057,7 +2151,7 @@ class Panel(Gtk.ApplicationWindow):
                 for name in prof["list"]:
                     b = Gtk.Button(child=hbox(6, label(ICON[name]), label(PROFILE_LABEL[name])))
                     b.add_css_class("chip")
-                    b.connect("clicked", lambda _b, n=name: self.work(lambda: ok("powerprofilesctl", "set", n)))
+                    b.connect("clicked", lambda _b, n=name: self.set_profile(n))
                     self.power_box.append(b)
                     self.power_btns[name] = b
             for name, b in self.power_btns.items():
@@ -2096,23 +2190,34 @@ class Panel(Gtk.ApplicationWindow):
         self.mode_btn.set_tooltip_text("Switch to light" if mode == "dark" else "Switch to dark")
 
     # ---- actions
+    def flip(self, key, toggle, icon_on, icon_off):
+        """Show the new state at once; the next read-out confirms it."""
+        cur = self.app.cache.get(key)
+        on = bool(cur["on"] if isinstance(cur, dict) else cur)
+        if isinstance(cur, dict):
+            cur["on"] = not on
+        else:
+            self.app.cache[key] = not on
+        toggle.show_state(not on, icon_on if not on else icon_off, "On" if not on else "Off")
+        return on
+
     def toggle_wifi(self):
-        on = bool(self.app.cache.get("wifi") and self.app.cache["wifi"]["on"])
+        on = self.flip("wifi", self.t_wifi, ICON["wifi"], ICON["wifi-off"])
         self.work(lambda: ok("nmcli", "radio", "wifi", "off" if on else "on"))
 
     def toggle_bt(self):
-        on = bool(self.app.cache.get("bt") and self.app.cache["bt"]["on"])
+        path = (self.app.cache.get("bt") or {}).get("path")
+        on = self.flip("bt", self.t_bt, ICON["bt"], ICON["bt-off"])
 
         def go():
-            if on:
-                ok("bluetoothctl", "power", "off")
-            else:
+            if not on:
                 ok("rfkill", "unblock", "bluetooth")
-                ok("bluetoothctl", "power", "on")
+            if path:
+                safe(lambda: set_prop("org.bluez", path, "org.bluez.Adapter1", "Powered", GLib.Variant("b", not on)))
         self.work(go)
 
     def toggle_night(self):
-        on = bool(self.app.cache.get("night"))
+        on = self.flip("night", self.t_night, ICON["night"], ICON["night"])
 
         def go():
             if on:
@@ -2124,16 +2229,33 @@ class Panel(Gtk.ApplicationWindow):
         self.work(go)
 
     def toggle_dnd(self):
+        self.flip("dnd", self.t_dnd, ICON["dnd"], ICON["bell"])
         self.work(lambda: ok("makoctl", "mode", "-t", "do-not-disturb"))
 
+    def set_profile(self, name):
+        prof = self.app.cache.get("profiles")
+        if not prof:
+            return
+        prof["cur"] = name
+        for n, b in self.power_btns.items():
+            (b.add_css_class if n == name else b.remove_css_class)("on")
+        bus = prof["bus"]
+        self.work(lambda: safe(lambda: set_prop(*bus, "ActiveProfile", GLib.Variant("s", name))))
+
+    def set_output(self, out_id):
+        for i, b in self.out_btns.items():
+            (b.add_css_class if i == out_id else b.remove_css_class)("on")
+        self.work(lambda: ok("wpctl", "set-default", str(out_id)))
+
     def toggle_awake(self):
-        on = bool(self.app.cache.get("awake"))
+        on = self.flip("awake", self.t_awake, ICON["awake"], ICON["awake"])
         if on:
             self.work(lambda: spawn("hypridle"))
         else:
             self.work(lambda: ok("pkill", "-x", "hypridle"))
 
     def toggle_latency(self):
+        self.flip("latency", self.t_latency, ICON["latency"], ICON["latency"])
         self.work(lambda: ok("tile-latency", "toggle"))
 
     def do_mute(self):
@@ -2196,6 +2318,11 @@ class App(Gtk.Application):
         self.theme_watch = state.monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.theme_watch.connect("changed", lambda *_: GLib.timeout_add(150, self.load_css))
 
+    def store(self, state):
+        if not self.cache:
+            self.cache = state
+        return False
+
     def load_css(self):
         css_load(self.css, build_css())
         return False
@@ -2211,6 +2338,7 @@ class App(Gtk.Application):
             if not self.held:
                 self.hold()
                 self.held = True
+                threading.Thread(target=lambda: GLib.idle_add(self.store, collect()), daemon=True).start()
             return 0
         if arg not in ("menu", "control"):
             say(f"tile-panel: unknown option {arg}\n\n{__doc__.strip()}\n")
