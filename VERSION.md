@@ -2,6 +2,30 @@
 
 What changed in each release of Tile, newest first. Installed machines get every release through `tile-update`.
 
+## 4.0.1
+
+**Fixed**
+- **The control plane was slow, and could open nearly empty:** right after an install it sometimes showed only the logo and the theme, and buttons took about a second to react. It now reads everything at the same time, talks to Bluetooth and power profiles directly instead of through slow helper programs, and already knows the state when it first opens. Buttons change the moment you click them.
+
+## 4.0
+
+**Added**
+- **Google apps:** a new Suites section in the app checklist. Ticking Google apps adds Gmail, Google Calendar, Drive, Docs, Sheets, Slides, Photos, Keep, Meet, Maps, Messages, Gemini and YouTube to the launcher, each with its logo, opening in its own window. They open in Google Chrome, which is added too.
+- **`tile-webapp`:** turn any website into an app with its own launcher entry and icon: `tile-webapp add <name> <url>`.
+- **Browsers** in the app checklist: Google Chrome and Brave, next to Tor Browser, which moved here from Security.
+- **Control plane:** a keep awake toggle (no dimming, locking or sleep until it's switched off or you log out), and a sound output list to switch between speakers, headphones and HDMI.
+
+**Changed**
+- **Nautilus (GNOME Files)** is the file manager (`Super + E`, and for opening folders). New installs get Nautilus instead of Thunar; on installed machines, `tile-update` adds Nautilus and leaves Thunar installed.
+- **The app launcher is bigger:** larger text and icons, and more space between rows.
+- **Nordic Frost Dark** is the default theme for new installs. Installed machines keep their theme.
+
+## 3.9.4
+
+**Added**
+- **Low latency for games:** a "Low latency" toggle in the control plane, or `tile-latency on`. Fullscreen Steam games then show each frame as soon as it's ready instead of waiting for the screen's refresh, which cuts input lag but can tear. It's off by default and only affects fullscreen Steam games.
+- **Power mode on desktops:** saver, balanced and performance are now on every machine, not only laptops, and switchable in the control plane. Machines start on balanced. On some desktops the CPU driver only offers saver and balanced.
+
 ## 3.9.3
 
 **Changed**
